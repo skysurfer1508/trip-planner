@@ -3,22 +3,18 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import { api } from './api'
 import { biasOf, PlaceSearch } from './edit'
 import { dateTimeLabel, money, safeUrl } from './format'
-import { MapFrame, useLeafletMap } from './map'
+import { Icon, modeIcon } from './icons'
+import { MapFrame, label, useLeafletMap } from './map'
 import { MODES, duration, modeColor, modeLabel } from './modes'
 import { useOperation } from './plan'
 import { categoryLabel } from './categories'
 import type { FoundPlace, Leg, LegView, PassComparison, Place as IdeaPlace, RouteSummary, TripData } from './types'
-import { Field, Modal, Skeleton, messageOf, useNotify, ConfirmButton } from './ui'
+import { Empty, Facts, Field, Modal, PageHead, Skeleton, messageOf, useNotify, ConfirmButton } from './ui'
 import type { ViewProps } from './views'
-
-const STATUS_LABEL = { option: 'Option', chosen: 'Gewählt', booked: 'Gebucht' } as const
 
 // MARK: The map
 
 const DASH: Record<string, string | undefined> = { flight: '2 10', bus: '10 6', walk: '2 6', ferry: '12 6' }
-const GLYPH: Record<string, string> = { shinkansen: '🚄', train: '🚆', bus: '🚌', flight: '✈️', ferry: '⛴️', car: '🚗', taxi: '🚕', walk: '🚶', other: '•' }
-const modeGlyph = (mode: string) => GLYPH[mode] ?? '•'
-
 /** The point `f` (0..1) of the way along a line, measured by length so it also works for lines with uneven point spacing. */
 function along(path: [number, number][], f: number): [number, number] {
   const lengths = path.slice(1).map((p, i) => Math.hypot(p[0] - path[i][0], (p[1] - path[i][1]) * Math.cos((p[0] * Math.PI) / 180)))
@@ -43,8 +39,9 @@ function curve(a: [number, number], b: [number, number], bend: number, steps = 2
 }
 
 function RouteMap(props: { places?: IdeaPlace[]; summary: RouteSummary; selectedHop: number | null; expanded: boolean; onExpand: (v: boolean) => void }) {
-  const { element, map, layer } = useLeafletMap()
+  const { element, map, layer } = useLeafletMap(() => fit())
   const fitted = useRef('')
+  const badges = useRef<{ marker: L.Marker; path: [number, number][] }[]>([])
   const { summary } = props
 
   const points = () => {
@@ -57,29 +54,49 @@ function RouteMap(props: { places?: IdeaPlace[]; summary: RouteSummary; selected
   }
   const fit = () => { const all = points(); if (map.current && all.length) map.current.fitBounds(L.latLngBounds(all), { padding: [48, 48], maxZoom: 9, animate: false }) }
 
+  /** Every badge looks for a free spot along its line, away from the stations and the other badges. Where there is none (zoomed far out), it stays away. */
+  const declutter = () => {
+    if (!map.current || !map.current.getSize().x) return
+    const taken = summary.places.filter((p) => p.has_position).map((p) => ({ at: map.current!.latLngToContainerPoint([p.latitude, p.longitude]), w: 19, h: 19 }))
+    for (const { marker, path } of badges.current) {
+      const spot = [0.5, 0.4, 0.6, 0.3, 0.7].map((f) => along(path, f)).find((ll) => {
+        const at = map.current!.latLngToContainerPoint(ll)
+        return taken.every((t) => Math.abs(t.at.x - at.x) > t.w + 46 || Math.abs(t.at.y - at.y) > t.h + 14)
+      })
+      marker.setOpacity(spot ? 1 : 0)
+      if (spot) { marker.setLatLng(spot); taken.push({ at: map.current.latLngToContainerPoint(spot), w: 46, h: 14 }) }
+    }
+  }
+  const latest = useRef(declutter)
+  latest.current = declutter
+  useEffect(() => { map.current?.on('zoomend resize', () => latest.current()) }, [])
+
   useEffect(() => {
     if (!map.current || !layer.current) return
     layer.current.clearLayers()
+    badges.current = []
     const target = layer.current
     const line = (l: LegView, options: L.PolylineOptions, side: 1 | -1, badge: boolean) => {
       if (!(l.from_latitude || l.from_longitude) || !(l.to_latitude || l.to_longitude)) return
       const text = [`${l.from_name} → ${l.to_name}`, l.mode_label + (l.line ? ` ${l.line}` : ''), duration(l.duration_minutes),
-        l.price ? `${money(l.price, l.currency_code)} p. P.` : ''].filter(Boolean).join(' · ')
+        l.price ? `${money(l.price, l.currency_code)} pro Person` : ''].filter(Boolean).join(', ')
       const dash = l.path ? undefined : DASH[l.mode]
       // Rails and roads follow the real way once it is known; everything else (and anything not looked up yet) is an arc.
       const real = l.path && l.path.length > 1
       const path = real ? l.path! : curve([l.from_latitude, l.from_longitude], [l.to_latitude, l.to_longitude], (l.mode === 'flight' ? 0.28 : 0.14) * side)
-      L.polyline(path, { ...options, ...(dash && !options.dashArray ? { dashArray: dash } : {}), lineCap: 'round' }).addTo(target).bindTooltip(text, { sticky: true })
+      L.polyline(path, { ...options, ...(dash && !options.dashArray ? { dashArray: dash } : {}), lineCap: 'round' }).addTo(target).bindTooltip(label(text), { sticky: true })
       if (!badge) return
       const at = (f: number) => along(path, f)
-      const before = at(0.52), after = at(0.62)
-      // The arrow shows the direction of travel; the badge names the way and how long it takes.
+      const before = at(0.7), after = at(0.78)
+      // The arrow shows the direction of travel, the badge how long it takes; the colour already names the way.
       const angle = (Math.atan2(after[0] - before[0], after[1] - before[1]) * 180) / Math.PI
-      L.marker(at(0.6), { interactive: false, icon: L.divIcon({ className: '', iconSize: [14, 14], iconAnchor: [7, 7],
+      L.marker(at(0.74), { interactive: false, icon: L.divIcon({ className: '', iconSize: [14, 14], iconAnchor: [7, 7],
         html: `<div class="arrow-head" style="color:${options.color};transform:rotate(${90 - angle}deg)">▶</div>` }) }).addTo(target)
-      const label = [modeGlyph(l.mode), duration(l.duration_minutes).replace(' Std.', ' h').replace(' Min.', ' min'), l.price ? money(l.price, l.currency_code) : ''].filter(Boolean).join(' · ')
-      L.marker(at(0.5), { icon: L.divIcon({ className: '', iconSize: [0, 0], html: `<div class="leg-badge" style="border-color:${options.color}">${label}</div>` }) })
-        .addTo(target).bindTooltip(text, { direction: 'top', offset: [0, -12] })
+      const time = duration(l.duration_minutes)
+      if (!time) return
+      const marker = L.marker(at(0.5), { icon: L.divIcon({ className: '', iconSize: [0, 0], html: `<div class="leg-badge" style="border-color:${options.color}">${time}</div>` }) })
+        .addTo(target).bindTooltip(label(text), { direction: 'top', offset: [0, -12] })
+      badges.current.push({ marker, path })
     }
     summary.hops.forEach((h, index) => {
       const selected = h.hop === props.selectedHop
@@ -91,7 +108,7 @@ function RouteMap(props: { places?: IdeaPlace[]; summary: RouteSummary; selected
     const picked = summary.hops.find((h) => h.hop === props.selectedHop)
     for (const n of picked?.nearby ?? []) {
       const full = props.places?.find((p) => p.id === n.id)
-      if (full) L.circleMarker([full.latitude, full.longitude], { radius: 6, color: '#fff', weight: 2, fillColor: '#e08a00', fillOpacity: 0.95 }).addTo(target).bindTooltip(`${n.name} · ${n.distance_km} km von der Strecke`)
+      if (full) L.circleMarker([full.latitude, full.longitude], { radius: 6, color: '#fff', weight: 2, fillColor: '#f5b81f', fillOpacity: 0.95 }).addTo(target).bindTooltip(label(`${n.name}, ${n.distance_km} km von der Strecke`))
     }
     const stations = summary.places.filter((p) => p.has_position)
     stations.forEach((p, index) => {
@@ -100,16 +117,17 @@ function RouteMap(props: { places?: IdeaPlace[]; summary: RouteSummary; selected
       const role = index === 0 ? 'Start' : index === stations.length - 1 ? 'Ziel' : change
       L.marker([p.latitude, p.longitude], {
         icon: L.divIcon({ className: '', html: `<div class="pin${change ? ' change' : ''}">${index + 1}</div>`, iconSize: [28, 28], iconAnchor: [14, 14] }),
-      }).addTo(target).bindTooltip(role ? `${p.name} · ${role}` : p.name, { direction: 'top', offset: [0, -12] })
+      }).addTo(target).bindTooltip(label(role ? `${p.name}, ${role}` : p.name), { direction: 'top', offset: [0, -12] })
     })
     const key = JSON.stringify(points())
     if (fitted.current !== key) { fit(); fitted.current = key }
+    declutter()
   }, [summary, props.selectedHop])
 
   const used = [...new Set(summary.hops.map((h) => h.chosen?.mode).filter(Boolean) as string[])]
   return (
     <MapFrame element={element} label="Karte der Route" expanded={props.expanded} onExpand={props.onExpand} onFit={fit} fitLabel="Ganze Route zeigen">
-      {props.expanded && used.length > 0 && (
+      {used.length > 0 && (
         <div class="map-panel"><div class="legends">{used.map((m) => <span class="legend"><i style={{ background: modeColor(m) }} />{modeLabel(m)}</span>)}</div></div>
       )}
     </MapFrame>
@@ -123,73 +141,105 @@ function PassCard({ pass }: { pass: PassComparison }) {
   const money_ = (v: number) => money(v, pass.currency)
   const best = pass.options.find((o) => o.days === pass.best_days)
   return (
-    <section class="card" aria-label="JR Pass oder Einzeltickets">
-      <h3>JR Pass oder Einzeltickets?</h3>
+    <section class="block pass" aria-label="JR Pass oder Einzeltickets">
+      <h2>JR Pass oder Einzeltickets?</h2>
       {pass.covered > 0 && (
         <>
-          <div class="meta">{pass.covered} gewählte {pass.covered === 1 ? 'Fahrt ist' : 'Fahrten sind'} vom Pass gedeckt. Einzeltickets dafür: {money_(pass.singles_per_person)} pro Person, {money_(pass.singles_for_group)} für {pass.travelers}.</div>
-          {pass.span_days && <div class="meta">Zwischen erster und letzter gedeckter Fahrt liegen {pass.span_days} {pass.span_days === 1 ? 'Tag' : 'Tage'}.</div>}
-          <div class="pass-options">
-            {pass.options.map((o) => (
-              <div class={`pass-option${o.days === pass.best_days ? ' best' : ''}${o.fits === false ? ' off' : ''}`}>
-                <b>{o.days} Tage</b>
-                <span>{money_(o.price_per_person)} pro Person</span>
-                <span>{money_(o.price_for_group)} für {pass.travelers}</span>
-                <span class={o.saves_for_group > 0 ? 'good' : 'bad'}>{o.saves_for_group > 0 ? `spart ${money_(o.saves_for_group)}` : `kostet ${money_(-o.saves_for_group)} mehr`}</span>
-                {o.fits === false && <span class="meta">reicht nicht</span>}
-              </div>
-            ))}
-          </div>
           {pass.verdict && best && (
             <p class="verdict"><b>{pass.verdict === 'pass' ? `Der ${best.days}-Tage-Pass lohnt sich.` : 'Einzeltickets sind günstiger.'}</b>
-              {pass.verdict === 'pass' ? ` Ersparnis für ${pass.travelers} Personen: ${money_(best.saves_for_group)}.` : ` Der Pass würde ${money_(-best.saves_for_group)} mehr kosten.`}</p>
+              {pass.verdict === 'pass' ? ` Ihr spart zusammen ${money_(best.saves_for_group)}.` : ` Der Pass würde ${money_(-best.saves_for_group)} mehr kosten.`}</p>
           )}
+          <table class="compare">
+            <thead><tr><th scope="col">Variante</th><th scope="col">Pro Person</th><th scope="col">Für {pass.travelers}</th></tr></thead>
+            <tbody>
+              <tr class={pass.verdict === 'singles' ? 'best' : ''}><th scope="row">Einzeltickets</th><td>{money_(pass.singles_per_person)}</td><td>{money_(pass.singles_for_group)}</td></tr>
+              {pass.options.map((o) => (
+                <tr class={`${pass.verdict === 'pass' && o.days === pass.best_days ? 'best' : ''}${o.fits === false ? ' off' : ''}`}>
+                  <th scope="row">{o.days} Tage{o.fits === false && <span class="note"> reicht nicht</span>}</th><td>{money_(o.price_per_person)}</td><td>{money_(o.price_for_group)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p class="note">{pass.covered} gewählte {pass.covered === 1 ? 'Fahrt ist' : 'Fahrten sind'} vom Pass gedeckt{pass.span_days ? `, dazwischen liegen ${pass.span_days} ${pass.span_days === 1 ? 'Tag' : 'Tage'}` : ''}.</p>
         </>
       )}
-      {pass.notes.map((n) => <div class="meta">{n}</div>)}
-      <div class="meta">{pass.price_list}.</div>
+      {pass.notes.map((n) => <p class="note">{n}</p>)}
+      <p class="note">{pass.price_list}.</p>
     </section>
   )
 }
 
 // MARK: One way of getting somewhere
 
+/** The price for one, in the trip's own money too, and for everyone. */
 function Price(props: { leg: LegView; currency: string; travelers: number }) {
   const { leg, currency, travelers } = props
-  if (!leg.price) return <div class="meta">Preis noch offen</div>
-  const other = leg.currency_code !== currency
+  if (!leg.price) return <span class="ride-price">{leg.status === 'booked' ? '' : 'Preis offen'}</span>
+  const converted = leg.currency_code !== currency && leg.price_in_trip_currency != null
   return (
-    <div class="meta">
-      {money(leg.price, leg.currency_code)} pro Person
-      {other && leg.price_in_trip_currency != null && ` ≈ ${money(leg.price_in_trip_currency, currency)}`}
-      {travelers > 1 && leg.group_price != null && ` · für ${travelers} Personen ${money(leg.group_price, currency)}`}
+    <span class="ride-price">
+      <b>{money(leg.price, leg.currency_code)}</b>
+      <span>{converted ? `${money(leg.price_in_trip_currency!, currency)} ` : ''}pro Person{travelers > 1 && leg.group_price != null ? `, ${money(leg.group_price, currency)} für ${travelers}` : ''}</span>
+    </span>
+  )
+}
+
+function LegText({ leg }: { leg: LegView }) {
+  const link = safeUrl(leg.source_url)
+  if (!leg.notes && !leg.reference && !leg.source && !link) return null
+  return (
+    <details class="ride-more">
+      <summary>Details und Quelle</summary>
+      {leg.notes && <p>{leg.notes}</p>}
+      {leg.reference && <p>Buchungsreferenz: <b>{leg.reference}</b></p>}
+      {(leg.source || link) && <p class="note">Quelle: {link ? <a href={link} target="_blank" rel="noopener noreferrer">{leg.source || link}</a> : leg.source}</p>}
+    </details>
+  )
+}
+
+/** The way that was chosen: large, because this is what the family will actually do. */
+function ChosenLeg(props: { leg: LegView; currency: string; travelers: number; canEdit: boolean; onEdit: () => void }) {
+  const { leg } = props
+  return (
+    <div class="ride-main">
+      <div class="ride-head">
+        <span class="ride-icon"><Icon name={modeIcon(leg.mode)} size={24} /></span>
+        <div class="ride-title"><b>{leg.line || leg.mode_label}</b>
+          <Facts items={[leg.mode_label, leg.departure && `ab ${dateTimeLabel(leg.departure)}`, leg.arrival && `an ${dateTimeLabel(leg.arrival)}`, leg.pass_ok ? 'JR Pass gilt' : '', leg.status === 'booked' && <span class="tag">Gebucht</span>]} />
+        </div>
+        {props.canEdit && <button type="button" class="icon-btn" aria-label={`${leg.line || leg.mode_label} bearbeiten`} onClick={props.onEdit}><Icon name="edit" size={18} /></button>}
+      </div>
+      <div class="ride-numbers"><span class="ride-time">{duration(leg.duration_minutes) || 'Dauer offen'}</span><Price leg={leg} currency={props.currency} travelers={props.travelers} /></div>
+      <LegText leg={leg} />
     </div>
   )
 }
 
-function LegBlock(props: { leg: LegView; currency: string; travelers: number; canEdit: boolean; onChoose: () => void; onEdit: () => void }) {
-  const { leg } = props
-  const link = safeUrl(leg.source_url)
+/** How another way compares with the chosen one: "25 Min. länger, 320 ¥ günstiger". */
+function difference(option: LegView, chosen: LegView | null): string {
+  if (!chosen) return ''
+  const minutes = option.duration_minutes && chosen.duration_minutes ? option.duration_minutes - chosen.duration_minutes : 0
+  const price = option.price && chosen.price && option.currency_code === chosen.currency_code ? option.price - chosen.price : 0
+  return [minutes ? `${duration(Math.abs(minutes))} ${minutes > 0 ? 'länger' : 'kürzer'}` : '', price ? `${money(Math.abs(price), option.currency_code)} ${price > 0 ? 'teurer' : 'günstiger'}` : ''].filter(Boolean).join(', ')
+}
+
+function OtherLeg(props: { leg: LegView; chosen: LegView | null; canEdit: boolean; onChoose: () => void; onEdit: () => void }) {
+  const { leg, chosen } = props
   return (
-    <div class={`leg${leg.status === 'option' ? ' option' : ''}`}>
-      <div class="body">
-        <div class="title">
-          <span class="mode" style={{ background: modeColor(leg.mode) }}>{leg.mode_label}</span> {leg.line || 'ohne Linie'}
-          <span class={`badge${leg.status !== 'option' ? ' claude' : ''}`}>{STATUS_LABEL[leg.status]}</span>{leg.pass_ok ? <span class="badge">JR Pass</span> : null}
-        </div>
-        <div class="meta">{[duration(leg.duration_minutes), leg.departure && `ab ${dateTimeLabel(leg.departure)}`, leg.arrival && `an ${dateTimeLabel(leg.arrival)}`].filter(Boolean).join(' · ') || 'Dauer noch offen'}</div>
-        <Price leg={leg} currency={props.currency} travelers={props.travelers} />
-        {leg.notes && <div class="meta">{leg.notes}</div>}
-        {leg.reference && <div class="meta">Referenz: {leg.reference}</div>}
-        {(leg.source || link) && <div class="meta">Quelle: {link ? <a href={link} target="_blank" rel="noopener noreferrer">{leg.source || link}</a> : leg.source}</div>}
+    <li class="option" style={{ '--c': modeColor(leg.mode) }}>
+      <span class="ride-icon small"><Icon name={modeIcon(leg.mode)} size={18} /></span>
+      <div class="option-text">
+        <b>{leg.line || leg.mode_label}</b>
+        <Facts items={[difference(leg, chosen) || duration(leg.duration_minutes), !chosen && leg.price ? `${money(leg.price, leg.currency_code)} pro Person` : '', leg.pass_ok ? 'JR Pass gilt' : '']} />
+        <LegText leg={leg} />
       </div>
       {props.canEdit && (
-        <div class="place-actions">
-          {leg.status === 'option' && <button type="button" class="btn secondary" onClick={props.onChoose}>Wählen</button>}
-          <button type="button" class="btn quiet" onClick={props.onEdit}>Bearbeiten</button>
+        <div class="option-actions">
+          <button type="button" class="icon-btn" aria-label={`${leg.line || leg.mode_label} bearbeiten`} onClick={props.onEdit}><Icon name="edit" size={18} /></button>
+          <button type="button" class="btn secondary" onClick={props.onChoose}>Wählen</button>
         </div>
       )}
-    </div>
+    </li>
   )
 }
 
@@ -234,79 +284,87 @@ export function Route({ data, canEdit, reload }: ViewProps) {
     return () => { cancelled = true }
   }, [summary?.hops.map((h) => `${h.chosen?.id}${h.chosen?.path ? '+' : ''}`).join(), selected])
 
-  if (!summary) return <Skeleton lines={4} />
+  if (!summary) return <div class="pane"><PageHead title="Route" /><Skeleton lines={4} /></div>
   const legOf = (id: string) => data.legs.find((l) => l.id === id)
   const last = summary.hops[summary.hops.length - 1]
   const lastLeg = last && (last.chosen ?? last.options[0])
-  const names = summary.places.map((p) => p.name)
-
   const startNewHop = () => setEditing({ from: lastLeg ? { name: lastLeg.to_name, latitude: lastLeg.to_latitude, longitude: lastLeg.to_longitude } : undefined })
+  const dialog = editing && <LegDialog data={data} editing={editing} reload={reload} onClose={() => setEditing(null)} />
+
+  if (summary.hops.length === 0) {
+    return (
+      <div class="pane">
+        <PageHead title="Route" />
+        <Empty icon="route" title="Wie kommt ihr von Ort zu Ort?" text="Leg die Strecke Abschnitt für Abschnitt an, zum Beispiel Tokyo nach Osaka mit dem Shinkansen. Claude kann Vorschläge mit Fahrzeit und Preis eintragen.">
+          {canEdit && <button type="button" class="btn" onClick={startNewHop}>Ersten Abschnitt anlegen</button>}
+        </Empty>
+        {dialog}
+      </div>
+    )
+  }
 
   return (
     <>
-      {summary.hops.length === 0 ? (
-        <>
-          <p class="empty">Noch keine Route. Hier planst du, wo ihr startet und wie ihr von Ort zu Ort kommt, zum Beispiel Tokyo → Osaka mit dem Shinkansen. Bitte Claude, Vorschläge mit Fahrzeit und Preis einzutragen, oder lege selbst einen Abschnitt an.</p>
-          {canEdit && <button class="btn" onClick={startNewHop}>Ersten Abschnitt anlegen</button>}
-        </>
-      ) : (
-        <>
-          <RouteMap places={data.places} summary={summary} selectedHop={selected} expanded={expanded} onExpand={setExpanded} />
-          {loadingPaths > 0 && <p class="note" role="status">Echter Gleis- und Strassenverlauf wird geladen …</p>}
-          <div class="route-strip" aria-label="Route">{names.map((n, i) => <span>{i > 0 && <span class="arrow"> → </span>}<b>{n}</b></span>)}</div>
-          <div class="card">
-            <div class="row"><div class="body">
-              <div class="title">{summary.hops.length} {summary.hops.length === 1 ? 'Abschnitt' : 'Abschnitte'}{summary.decided < summary.hops.length ? `, ${summary.decided} gewählt` : ''}</div>
-              <div class="meta">Unterwegs insgesamt: {duration(summary.total_minutes) || 'noch offen'}</div>
-              <div class="meta">Fahrtkosten: {money(summary.price_per_person, summary.currency)} pro Person{summary.travelers > 1 ? ` · für ${summary.travelers} Personen ${money(summary.price_for_group, summary.currency)}` : ''}</div>
-              {summary.warnings.map((w) => <div class="meta warn">{w}</div>)}
-            </div></div>
-          </div>
-          <PassCard pass={summary.pass} />
+      <div class="pane">
+        <PageHead title="Route" text={summary.decided < summary.hops.length ? `${summary.decided} von ${summary.hops.length} Fahrten sind gewählt.` : 'Alle Fahrten sind gewählt.'}>
+          {canEdit && <button type="button" class="btn secondary" onClick={startNewHop}><Icon name="plus" size={18} />Abschnitt</button>}
+        </PageHead>
+        <dl class="totals">
+          <div><dt>Unterwegs</dt><dd>{duration(summary.total_minutes) || 'offen'}</dd></div>
+          <div><dt>Pro Person</dt><dd>{money(summary.price_per_person, summary.currency)}</dd></div>
+          {summary.travelers > 1 && <div><dt>Für {summary.travelers} Personen</dt><dd>{money(summary.price_for_group, summary.currency)}</dd></div>}
+        </dl>
+        {summary.warnings.map((w) => <p class="notice"><Icon name="warn" />{w}</p>)}
+        {loadingPaths > 0 && <p class="note" role="status">Der echte Verlauf von Gleisen und Strassen wird geladen.</p>}
+
+        <ol class="journey">
           {summary.hops.map((hop, index) => {
             const any = hop.chosen ?? hop.options[0]
             const open = (leg?: Leg) => setEditing({ leg, hop: hop.hop, from: { name: any.from_name, latitude: any.from_latitude, longitude: any.from_longitude },
               to: { name: any.to_name, latitude: any.to_latitude, longitude: any.to_longitude } })
+            const connected = index > 0 && summary.hops[index - 1].to_name === hop.from_name
+            const active = selected === hop.hop
             return (
-              <section class={`card hop${selected === hop.hop ? ' selected' : ''}`} onClick={() => setSelected(selected === hop.hop ? null : hop.hop)} aria-label={`Abschnitt ${hop.hop}`}>
-                <div class="hop-head">
-                  <h3>{index + 1} · {hop.from_name} → {hop.to_name}</h3>
-                  {canEdit && (
-                    <div class="hop-move" onClick={(e) => e.stopPropagation()}>
-                      <button type="button" class="btn quiet" aria-label={`Abschnitt ${hop.hop} nach oben`} disabled={index === 0} onClick={() => run('Abschnitt verschoben', () => api.moveHop(trip.id, hop.hop, -1))}>↑</button>
-                      <button type="button" class="btn quiet" aria-label={`Abschnitt ${hop.hop} nach unten`} disabled={index === summary.hops.length - 1} onClick={() => run('Abschnitt verschoben', () => api.moveHop(trip.id, hop.hop, 1))}>↓</button>
-                    </div>
-                  )}
-                </div>
-                <div onClick={(e) => e.stopPropagation()}>
+              <>
+                {!connected && <li class="stop"><h2>{hop.from_name}</h2></li>}
+                <li class={`ride${active ? ' selected' : ''}${hop.chosen ? '' : ' undecided'}`} style={{ '--c': modeColor(any.mode) }} aria-label={`${hop.from_name} nach ${hop.to_name}`}>
                   {hop.chosen
-                    ? <LegBlock leg={hop.chosen} currency={summary.currency} travelers={summary.travelers} canEdit={canEdit} onChoose={() => {}} onEdit={() => open(legOf(hop.chosen!.id))} />
-                    : <p class="note">Noch nichts gewählt. Wähle unten eine Option.</p>}
-                  {hop.options.map((o) => (
-                    <LegBlock leg={o} currency={summary.currency} travelers={summary.travelers} canEdit={canEdit}
-                      onChoose={() => run(`Gewählt: ${o.mode_label} ${o.line}`.trim(), () => api.chooseLeg(o.id))} onEdit={() => open(legOf(o.id))} />
-                  ))}
+                    ? <ChosenLeg leg={hop.chosen} currency={summary.currency} travelers={summary.travelers} canEdit={canEdit} onEdit={() => open(legOf(hop.chosen!.id))} />
+                    : <p class="notice"><Icon name="info" />Noch nichts gewählt. Such unten eine Möglichkeit aus.</p>}
+                  {hop.options.length > 0 && (
+                    <ul class="options" aria-label="Andere Möglichkeiten">
+                      {hop.options.map((o) => <OtherLeg key={o.id} leg={o} chosen={hop.chosen} canEdit={canEdit} onChoose={() => run(`Gewählt: ${o.line || o.mode_label}`, () => api.chooseLeg(o.id))} onEdit={() => open(legOf(o.id))} />)}
+                    </ul>
+                  )}
                   {hop.nearby.length > 0 && (
-                    <details class="nearby" open={selected === hop.hop}>
-                      <summary>Auf dem Weg: {hop.nearby.length} {hop.nearby.length === 1 ? 'Idee' : 'Ideen'} bis 25 km neben der Strecke</summary>
-                      {hop.nearby.map((n) => (
-                        <div class="nearby-row">
-                          <span><b>{n.name}</b>{n.region && ` · ${n.region}`}</span>
-                          <span class="meta">{[categoryLabel(n.category || 'other'), n.prio, `${n.distance_km} km von der Strecke`, n.decision === 'Ja' ? 'schon beschlossen' : ''].filter(Boolean).join(' · ')}</span>
-                        </div>
-                      ))}
-                      <p class="note">Ein Zwischenstopp dort kostet etwa den doppelten Abstand als Umweg. Sag Claude, welche ihr einbauen wollt.</p>
+                    <details class="ride-more">
+                      <summary>{hop.nearby.length} {hop.nearby.length === 1 ? 'Idee liegt' : 'Ideen liegen'} am Weg</summary>
+                      <ul class="nearby">
+                        {hop.nearby.map((n) => <li><b>{n.name}</b><Facts items={[categoryLabel(n.category || 'other'), n.prio, `${n.distance_km} km neben der Strecke`, n.decision === 'Ja' && 'schon beschlossen']} /></li>)}
+                      </ul>
+                      <p class="note">Ein Zwischenstopp kostet etwa den doppelten Abstand als Umweg.</p>
                     </details>
                   )}
-                  {canEdit && <div class="actions"><button type="button" class="btn quiet" onClick={() => open(undefined)}>Weitere Option für diesen Abschnitt</button></div>}
-                </div>
-              </section>
+                  <div class="ride-tools">
+                    <button type="button" class="btn quiet" aria-pressed={active} onClick={() => setSelected(active ? null : hop.hop)}>{active ? 'Nicht mehr hervorheben' : 'Auf der Karte'}</button>
+                    {canEdit && <button type="button" class="btn quiet" onClick={() => open(undefined)}>Möglichkeit hinzufügen</button>}
+                    {canEdit && summary.hops.length > 1 && (
+                      <span class="ride-move">
+                        <button type="button" class="icon-btn" aria-label={`${hop.from_name} nach ${hop.to_name} früher`} disabled={index === 0} onClick={() => run('Abschnitt verschoben', () => api.moveHop(trip.id, hop.hop, -1))}><Icon name="up" size={18} /></button>
+                        <button type="button" class="icon-btn" aria-label={`${hop.from_name} nach ${hop.to_name} später`} disabled={index === summary.hops.length - 1} onClick={() => run('Abschnitt verschoben', () => api.moveHop(trip.id, hop.hop, 1))}><Icon name="down" size={18} /></button>
+                      </span>
+                    )}
+                  </div>
+                </li>
+                <li class="stop"><h2>{hop.to_name}</h2></li>
+              </>
             )
           })}
-          {canEdit && <div class="actions"><button class="btn" onClick={startNewHop}>Nächsten Abschnitt hinzufügen</button></div>}
-        </>
-      )}
-      {editing && <LegDialog data={data} editing={editing} reload={reload} onClose={() => setEditing(null)} />}
+        </ol>
+        <PassCard pass={summary.pass} />
+      </div>
+      <RouteMap places={data.places} summary={summary} selectedHop={selected} expanded={expanded} onExpand={setExpanded} />
+      {dialog}
     </>
   )
 }

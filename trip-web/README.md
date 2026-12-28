@@ -21,6 +21,16 @@ Family (browser, Authentik login) ----------------------------+--> app/service.p
 
 ## What the website does
 
+The look comes from Japanese railway signs (`web/src/styles.css`, `web/src/line.tsx`): a trip is a line, every stay a station as long as its
+nights, in its own colour on every screen. The typeface is Archivo (variable width), served from the site itself.
+
+* **Übersicht**: how long until the trip, the line, what is still open (`openPoints` in `web/src/journey.ts`), the last changes and the musts;
+  during the trip today's stops, afterwards what was visited.
+* **Ideen durchgehen** (`#/trip/<id>/decide`): the undecided ideas one by one with a large picture; Ja, Nein or Später by button, arrow key or swipe.
+* **Zeitplan**: a calendar with the line running through it. Festivals (category "Fest & Feuerwerk") are marked on the dates found in their
+  description, with whether the family is in that region then.
+* **Tagesplan**: the day at the top of the window is the one on the map.
+
 Ideas have a **category** (temple, shopping, nature and mountains …; guessed from the name, changeable) and a **region**, and the ideas
 view has a full filter: search, region, category, priority, decision, duration, who it is for, who wished it, only places on the map; with
 counts that say what a tap would give, sorting, and grouping by region. The map zooms with the mouse wheel, can be enlarged to the full
@@ -51,7 +61,8 @@ adds places by search and keeps a list of decisions and open questions. When fli
 * Everything is one entry in the history and can be undone; Claude can do the same things through the connector.
 
 Ideas show a picture: the lead image of the Wikipedia article about the place (`app/photos.py`), found by name and position, fetched once and kept in
-`data/photos/` so the browser never talks to Wikipedia. Size (large, small on the side, off) is a setting on the Ideen tab.
+`data/photos/` so the browser never talks to Wikipedia. Cards, list with small pictures or list without is a setting on the Ideen tab. Covers, the
+details and "Ideen durchgehen" ask for a larger version (`/api/places/<id>/photo?size=large`, kept next to the small one).
 
 The planning rules are ported from the iOS app (`app/planning.py`); their tests use the expected values of the app's own unit tests.
 
@@ -65,7 +76,7 @@ DEV_LOGIN=true .venv/bin/uvicorn app.main:app --port 8095
 ```
 
 `DEV_LOGIN=true` lets `/login` sign you in as a fake user, but only for requests from the machine itself. Never set it on the server.
-Tests: `.venv/bin/python -m pytest -q`.
+Tests: `.venv/bin/python -m pytest -q` and `(cd web && npm test)`.
 
 ## Deploy on the server
 

@@ -1,38 +1,46 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
 import { api } from './api'
-import { shortDate } from './format'
-import { DeleteDialog, ExportDialog, PHASE_LABEL, PhaseDialog, ShareDialog, TripForm, TripList } from './trips'
+import { DeleteDialog, ExportDialog, PhaseDialog, ShareDialog, TripForm, TripList } from './trips'
 import type { Phase, TripData, TripSummary } from './types'
-import { Menu, Notify, Skeleton, messageOf, useNotify, type ToastAction } from './ui'
+import { Menu, Modal, Notify, Skeleton, messageOf, useNotify, type MenuItem, type ToastAction } from './ui'
 import { Bookings, Budget, Packing } from './lists'
 import { Plan } from './plan'
 import { Route } from './route'
 import { Timeline } from './timeline'
 import { deserialize, serialize, type IdeaFilter } from './filters'
 import { Ideas } from './ideas'
+import { Decide } from './decide'
+import { Overview, dateRange } from './overview'
+import { undecided, type OpenPoint } from './journey'
 import { Decisions, Log, type ViewProps } from './views'
 import { Icon } from './icons'
 
-type Tab = 'ideas' | 'route' | 'timeline' | 'decisions' | 'plan' | 'bookings' | 'budget' | 'packing' | 'log'
+type Tab = 'overview' | 'ideas' | 'route' | 'timeline' | 'decisions' | 'plan' | 'bookings' | 'budget' | 'packing' | 'log'
 
 const LABEL: Record<Tab, string> = {
-  ideas: 'Ideen', route: 'Route', timeline: 'Zeitplan', decisions: 'Entscheide', plan: 'Plan', bookings: 'Buchungen', budget: 'Budget', packing: 'Packliste', log: 'Verlauf',
+  overview: 'Übersicht', ideas: 'Ideen', route: 'Route', timeline: 'Zeitplan', decisions: 'Entscheide', plan: 'Tagesplan', bookings: 'Buchungen', budget: 'Budget', packing: 'Packliste', log: 'Verlauf',
 }
 
 /** Planning is for collecting ideas and deciding; the day-by-day tools appear once the trip is being built. */
 const TABS_FOR: Record<Phase, Tab[]> = {
-  planning: ['ideas', 'route', 'timeline', 'decisions', 'log'],
-  building: ['plan', 'route', 'timeline', 'ideas', 'bookings', 'budget', 'packing', 'decisions', 'log'],
+  planning: ['overview', 'ideas', 'route', 'timeline', 'decisions', 'log'],
+  building: ['overview', 'plan', 'route', 'timeline', 'ideas', 'bookings', 'budget', 'packing', 'decisions', 'log'],
 }
+/** What fits into the bar on a phone; everything else is one tap further, under "Mehr". */
+const BAR_FOR: Record<Phase, Tab[]> = {
+  planning: ['overview', 'ideas', 'route', 'timeline'],
+  building: ['overview', 'plan', 'bookings', 'ideas'],
+}
+const SPLIT: Tab[] = ['ideas', 'route', 'plan']
 
-/** The address bar is the router: `#/` is the list of trips, `#/trip/<id>/<tab>` is one trip. Back and reload keep working. */
-function parseHash(): { tripId: string | null; tab: Tab | null } {
+/** The address bar is the router: `#/` is the list of trips, `#/trip/<id>/<tab>` is one trip, `…/decide` goes through the open ideas. Back and reload keep working. */
+function parseHash(): { tripId: string | null; tab: Tab | null; decide: boolean } {
   const match = location.hash.match(/^#\/trip\/([^/]+)(?:\/(\w+))?/)
   const tab = (Object.keys(LABEL) as Tab[]).find((id) => id === match?.[2]) ?? null
-  return { tripId: match ? decodeURIComponent(match[1]) : null, tab }
+  return { tripId: match ? decodeURIComponent(match[1]) : null, tab, decide: match?.[2] === 'decide' }
 }
 
-const go = (tripId: string | null, tab?: Tab) => { location.hash = tripId ? `#/trip/${encodeURIComponent(tripId)}${tab ? `/${tab}` : ''}` : '#/' }
+const go = (tripId: string | null, tab?: Tab | 'decide') => { location.hash = tripId ? `#/trip/${encodeURIComponent(tripId)}${tab ? `/${tab}` : ''}` : '#/' }
 
 /** On sign-out the phone must not keep the previous person's trips for offline use. */
 function clearOfflineData() {
@@ -68,24 +76,25 @@ export function App() {
     <Notify.Provider value={notify}>
       <div id="status" role="status" aria-live="polite" class={message ? `toast${message.error ? ' error' : ''}` : 'toast hidden'}>
         <span>{message?.text}</span>
-        {message?.action && <button class="toast-action" onClick={() => { const run = message.action!.run; setMessage(null); run() }}>{message.action.label}</button>}
+        {message?.action && <button type="button" class="toast-action" onClick={() => { const run = message.action!.run; setMessage(null); run() }}>{message.action.label}</button>}
       </div>
       {trips === null ? <Skeleton lines={5} />
-        : route.tripId ? <TripScreen key={route.tripId} tripId={route.tripId} tab={route.tab} userName={userName} trips={trips} onTripsChanged={loadTrips} />
+        : route.tripId ? <TripScreen key={route.tripId} tripId={route.tripId} tab={route.tab} decide={route.decide} onTripsChanged={loadTrips} />
         : (
-          <>
-            <TripList trips={trips} onOpen={(id) => go(id)} onChanged={async (openId) => { await loadTrips(); if (openId) go(openId) }} />
-            <p class="note footer">Angemeldet als {userName} · <a href="/logout" onClick={clearOfflineData}>Abmelden</a></p>
-          </>
+          <TripList trips={trips} onOpen={(id) => go(id)} onChanged={async (openId) => { await loadTrips(); if (openId) go(openId) }}
+            footer={<p class="signed-in">Angemeldet als {userName}<a href="/logout" onClick={clearOfflineData}>Abmelden</a></p>} />
         )}
     </Notify.Provider>
   )
 }
 
-function TripScreen(props: { tripId: string; tab: Tab | null; userName: string; trips: TripSummary[]; onTripsChanged: () => Promise<void> }) {
+/** The last data of each trip, so that going back and forth shows it at once while the fresh copy loads. */
+const lastSeen = new Map<string, TripData>()
+
+function TripScreen(props: { tripId: string; tab: Tab | null; decide: boolean; onTripsChanged: () => Promise<void> }) {
   const notify = useNotify()
-  const [data, setData] = useState<TripData | null>(null)
-  const [dialog, setDialog] = useState<'edit' | 'share' | 'export' | 'delete' | 'phase' | null>(null)
+  const [data, setData] = useState<TripData | null>(lastSeen.get(props.tripId) ?? null)
+  const [dialog, setDialog] = useState<'edit' | 'share' | 'export' | 'delete' | 'phase' | 'more' | null>(null)
   const storageKey = `ideas-filter:${props.tripId}`
   const [filter, setFilter] = useState<IdeaFilter>(() => { try { return deserialize(localStorage.getItem(storageKey)) } catch { return deserialize(null) } })
   useEffect(() => { try { localStorage.setItem(storageKey, serialize(filter)) } catch { /* private mode */ } }, [filter])
@@ -95,9 +104,11 @@ function TripScreen(props: { tripId: string; tab: Tab | null; userName: string; 
     try {
       const next = await api.data(props.tripId)
       revision.current = next.revision
+      lastSeen.set(props.tripId, next)
       setData(next)
     } catch (error) {
       notify(messageOf(error), true)
+      lastSeen.delete(props.tripId)
       go(null)
     }
   }, [props.tripId])
@@ -111,7 +122,7 @@ function TripScreen(props: { tripId: string; tab: Tab | null; userName: string; 
     const check = async () => {
       if (document.hidden) return
       // Do not swap the data under someone who is typing or has a dialog open; the next check catches up.
-      if (document.querySelector('dialog[open]') || document.activeElement?.matches('input:not([type=checkbox]), textarea, select')) return
+      if (document.querySelector('dialog[open], .decide') || document.activeElement?.matches('input:not([type=checkbox]), textarea, select')) return
       try { const { revision: latest } = await api.revision(); if (latest !== revision.current) await load() } catch { /* offline: next time */ }
     }
     const interval = window.setInterval(check, 4000)
@@ -119,49 +130,78 @@ function TripScreen(props: { tripId: string; tab: Tab | null; userName: string; 
     return () => { window.clearInterval(interval); document.removeEventListener('visibilitychange', check) }
   }, [load])
 
-  // With nine tabs the bar scrolls sideways; keep the current one in view.
-  useEffect(() => { document.querySelector('.tabs [aria-current="true"]')?.scrollIntoView({ inline: 'center', block: 'nearest' }) }, [props.tab, data !== null])
+  useEffect(() => { if (data) document.title = `${data.trip.name} – Reiseplaner`; return () => { document.title = 'Reiseplaner' } }, [data?.trip.name])
 
   if (!data) return <Skeleton lines={5} />
   const { trip } = data
   const canEdit = data.role !== 'viewer'
   const isOwner = data.role === 'owner'
   const view: ViewProps = { data, canEdit, reload: load, mutate }
-  const tabs = TABS_FOR[trip.phase]
-  const tab = props.tab && tabs.includes(props.tab) ? props.tab : tabs[0]
+  if (props.decide && canEdit) return <Decide {...view} onClose={() => go(props.tripId, 'ideas')} />
+
+  const tabs = TABS_FOR[trip.phase], bar = BAR_FOR[trip.phase]
+  const tab = props.tab && tabs.includes(props.tab) ? props.tab : 'overview'
   const otherPhase: Phase = trip.phase === 'planning' ? 'building' : 'planning'
+  const show = (id: Tab | 'decide') => { setDialog(null); go(props.tripId, id); scrollTo(0, 0) }
+  const openPoint = (target: OpenPoint['target']) => { if (target === 'edit') setDialog('edit'); else show(target) }
+  const badge: Partial<Record<Tab, number>> = { ideas: undecided(data.places).length, decisions: data.decisions.filter((d) => d.kind === 'open').length }
+
   const body = {
-    ideas: <Ideas {...view} filter={filter} setFilter={setFilter} />, route: <Route {...view} />, timeline: <Timeline {...view} />, decisions: <Decisions {...view} />, plan: <Plan {...view} />,
+    overview: <Overview data={data} canEdit={canEdit} onOpen={openPoint} />,
+    ideas: <Ideas {...view} filter={filter} setFilter={setFilter} onDecide={() => show('decide')} />, route: <Route {...view} />, timeline: <Timeline {...view} onOpenIdeas={() => show('ideas')} />, decisions: <Decisions {...view} />, plan: <Plan {...view} />,
     bookings: <Bookings {...view} />, budget: <Budget {...view} />, packing: <Packing {...view} />, log: <Log {...view} />,
   }[tab]
 
+  const actions: MenuItem[] = [
+    ...(canEdit ? [{ label: 'Reise bearbeiten', icon: 'edit' as const, onSelect: () => setDialog('edit') }] : []),
+    { label: data.members.length > 1 ? `Teilen (${data.members.length} Personen)` : 'Teilen', icon: 'share', onSelect: () => setDialog('share') },
+    { label: 'Exportieren', icon: 'export', onSelect: () => setDialog('export') },
+    ...(isOwner ? [{ label: 'Reise löschen', icon: 'trash' as const, onSelect: () => setDialog('delete'), danger: true }] : []),
+  ]
+  const phaseButton = canEdit && (
+    <button type="button" class={`btn ${trip.phase === 'planning' ? '' : 'secondary'}`} onClick={() => setDialog('phase')}>{trip.phase === 'planning' ? 'Aufbauphase starten' : 'Zurück zur Planung'}</button>
+  )
+  const link = (id: Tab) => (
+    <button type="button" aria-current={id === tab ? 'page' : undefined} onClick={() => show(id)}>
+      <Icon name={id} size={22} /><span>{LABEL[id]}</span>{!!badge[id] && <i class="count" aria-label={`${badge[id]} offen`}>{badge[id]}</i>}
+    </button>
+  )
+
   return (
-    <>
-      <header class="header">
-        <a class="back" href="#/">‹ Meine Reisen</a>
-        <h1>{trip.name}</h1>
-        <p>{[trip.destination, `${shortDate(trip.start_date)} bis ${shortDate(trip.end_date)} ${trip.end_date.slice(0, 4)}`].filter(Boolean).join(' · ')}</p>
-        <p><span class={`badge phase ${trip.phase}`}>{PHASE_LABEL[trip.phase]}</span></p>
-        <div class="actions">
-          {canEdit && <button class={`btn ${trip.phase === 'planning' ? '' : 'secondary'}`} onClick={() => setDialog('phase')}>{trip.phase === 'planning' ? 'Aufbauphase starten' : 'Zurück zur Planung'}</button>}
-          <Menu label="Mehr" items={[
-            ...(canEdit ? [{ label: 'Reise bearbeiten', onSelect: () => setDialog('edit') }] : []),
-            { label: `Teilen (${data.members.length})`, onSelect: () => setDialog('share') },
-            { label: 'Exportieren …', onSelect: () => setDialog('export') },
-            ...(isOwner ? [{ label: 'Reise löschen', onSelect: () => setDialog('delete'), danger: true }] : []),
-          ]} />
+    <div class="shell">
+      <aside class="side">
+        <a class="side-back" href="#/"><Icon name="back" size={18} />Alle Reisen</a>
+        <div class="side-trip"><b>{trip.name}</b><span>{dateRange(trip.start_date, trip.end_date)}</span></div>
+        <nav aria-label="Bereiche">{tabs.map(link)}</nav>
+        <div class="side-foot">
+          {data.role === 'viewer' && <p class="note">Du kannst diese Reise nur ansehen.</p>}
+          {actions.map((a) => <button type="button" class={a.danger ? 'danger-text' : ''} onClick={a.onSelect}><Icon name={a.icon!} size={18} />{a.label}</button>)}
+          {phaseButton}
         </div>
-        {data.role === 'viewer' && <p class="note">Du kannst diese Reise nur ansehen.</p>}
+      </aside>
+      <header class="topbar">
+        <a class="icon-btn" href="#/" aria-label="Alle Reisen"><Icon name="back" /></a>
+        <b>{trip.name}</b>
+        <Menu label="Aktionen für diese Reise" icon="more" items={actions} />
       </header>
-      <main class={tab === 'ideas' || tab === 'route' ? 'split' : ''}>{body}</main>
-      <nav class="tabs" aria-label="Bereiche">
-        {tabs.map((id) => <button aria-current={id === tab} onClick={() => { go(props.tripId, id); scrollTo(0, 0) }}><Icon name={id} size={22} /><span>{LABEL[id]}</span></button>)}
+      <main class={`main tab-${tab}${SPLIT.includes(tab) ? ' split' : ''}`}>{body}</main>
+      <nav class="tabbar" aria-label="Bereiche">
+        {bar.map(link)}
+        <button type="button" aria-current={bar.includes(tab) ? undefined : 'page'} aria-haspopup="dialog" onClick={() => setDialog('more')}><Icon name="more" size={22} /><span>{bar.includes(tab) ? 'Mehr' : LABEL[tab]}</span></button>
       </nav>
+
+      {dialog === 'more' && (
+        <Modal title="Mehr" onClose={() => setDialog(null)}>
+          <nav class="more-list" aria-label="Weitere Bereiche">{tabs.filter((id) => !bar.includes(id)).map(link)}</nav>
+          {data.role === 'viewer' && <p class="note">Du kannst diese Reise nur ansehen.</p>}
+          {phaseButton && <div class="actions">{phaseButton}</div>}
+        </Modal>
+      )}
       {dialog === 'edit' && <TripForm trip={trip} onClose={() => setDialog(null)} onSaved={async () => { setDialog(null); await load(); await props.onTripsChanged() }} />}
-      {dialog === 'phase' && <PhaseDialog trip={trip} to={otherPhase} onClose={() => setDialog(null)} onSaved={async () => { await load(); await props.onTripsChanged(); go(props.tripId) }} />}
+      {dialog === 'phase' && <PhaseDialog trip={trip} to={otherPhase} onClose={() => setDialog(null)} onSaved={async () => { await load(); await props.onTripsChanged(); go(props.tripId, otherPhase === 'building' ? 'plan' : 'overview') }} />}
       {dialog === 'share' && <ShareDialog trip={trip} members={data.members} isOwner={isOwner} onClose={() => setDialog(null)} onChanged={load} />}
       {dialog === 'export' && <ExportDialog trip={trip} onClose={() => setDialog(null)} />}
       {dialog === 'delete' && <DeleteDialog trip={trip} onClose={() => setDialog(null)} onDeleted={async () => { setDialog(null); await props.onTripsChanged(); go(null) }} />}
-    </>
+    </div>
   )
 }

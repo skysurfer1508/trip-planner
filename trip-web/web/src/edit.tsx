@@ -42,8 +42,8 @@ export function PlaceSearch(props: { near?: [number, number]; label?: string; on
       {results.length > 0 && (
         <div class="card results">
           {results.map((r) => (
-            <button type="button" class="row trip-row" onClick={() => { props.onPick(r); setQuery(''); setResults([]) }}>
-              <div class="body"><div class="title">{r.name}</div><div class="meta">{r.address}</div></div>
+            <button type="button" class="row" onClick={() => { props.onPick(r); setQuery(''); setResults([]) }}>
+              <div class="body"><b>{r.name}</b><span class="note">{r.address}</span></div>
             </button>
           ))}
         </div>

@@ -13,6 +13,12 @@ export interface TripSummary {
   budget?: number
   phase: Phase
   role: Role
+  /** What the cover shows. */
+  stays?: { id: string; name: string; nights: number; sort_order: number }[]
+  cover?: string[]
+  ideas?: number
+  undecided?: number
+  stops?: number
 }
 
 export interface Trip {

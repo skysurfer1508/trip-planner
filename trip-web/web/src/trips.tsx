@@ -1,8 +1,14 @@
+import type { ComponentChildren } from 'preact'
 import { useEffect, useState } from 'preact/hooks'
 import { api, type TripFields } from './api'
 import { shortDate } from './format'
-import type { ImportPreview, Member, Person, Phase, Role, Trip, TripSummary } from './types'
-import { Field, Modal, messageOf, useNotify } from './ui'
+import { Icon } from './icons'
+import { countdown, countdownText, stationsOf, today } from './journey'
+import { LineDiagram } from './line'
+import { dateRange } from './overview'
+import { Mosaic } from './photo'
+import type { ImportPreview, Member, Person, Phase, Role, Stay, Trip, TripSummary } from './types'
+import { Empty, Field, Modal, PageHead, messageOf, useNotify } from './ui'
 
 const ROLE_LABEL: Record<Role, string> = { owner: 'Besitzer', editor: 'Bearbeiter', viewer: 'Betrachter' }
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
@@ -19,46 +25,70 @@ function ZoneInput(props: { value: string; onInput: (value: string) => void; id:
 
 // MARK: List of trips
 
-export function TripList(props: { trips: TripSummary[]; onOpen: (id: string) => void; onChanged: (openId?: string) => void }) {
+/** What a trip is about right now, in one line. */
+function progress(trip: TripSummary, now: string): string {
+  if (trip.end_date < now) return trip.stops ? count(trip.stops, 'Stopp', 'Stopps') : count(trip.ideas ?? 0, 'Idee', 'Ideen')
+  if (trip.phase === 'building') return trip.stops ? count(trip.stops, 'Stopp geplant', 'Stopps geplant') : 'Noch keine Stopps'
+  if (!trip.ideas) return 'Noch keine Ideen'
+  return trip.undecided ? `${count(trip.ideas, 'Idee', 'Ideen')}, ${trip.undecided} noch offen` : `${count(trip.ideas, 'Idee', 'Ideen')}, alle entschieden`
+}
+
+/** A trip as its cover: pictures of the places, the name, and the line with its stations. The next trip gets the large one. */
+function TripCover(props: { trip: TripSummary; large?: boolean; now: string; onOpen: () => void }) {
+  const { trip, large } = props
+  const stations = stationsOf(trip, (trip.stays ?? []) as Stay[])
+  const cover = trip.cover ?? []
+  const Name = large ? 'h2' : 'h3'
+  return (
+    <article class={`cover${large ? ' large' : ''}${cover.length ? '' : ' plain'}`}>
+      <a href={`#/trip/${encodeURIComponent(trip.id)}`} onClick={(e) => { e.preventDefault(); props.onOpen() }}>
+        <div class="hero-text">
+          <Name>{trip.name}</Name>
+          <p class="hero-dates">{dateRange(trip.start_date, trip.end_date)}</p>
+          <p class="hero-count">{countdownText(countdown(trip, props.now))}</p>
+          <p class="hero-state">{progress(trip, props.now)}{trip.role === 'viewer' ? ', nur ansehen' : ''}</p>
+        </div>
+      </a>
+      <Mosaic ids={cover} count={large ? 3 : 1} />
+      {stations.length > 0 && <div class="cover-line"><LineDiagram stations={stations} compact={!large} end={large ? trip.end_date : undefined} /></div>}
+    </article>
+  )
+}
+
+export function TripList(props: { trips: TripSummary[]; onOpen: (id: string) => void; onChanged: (openId?: string) => void; footer?: ComponentChildren }) {
   const [dialog, setDialog] = useState<'new' | 'import' | null>(null)
   const sorted = [...props.trips].sort((a, b) => a.start_date.localeCompare(b.start_date))
-  const today = new Date().toISOString().slice(0, 10)
-  const upcoming = sorted.filter((t) => t.end_date >= today)
-  const past = sorted.filter((t) => t.end_date < today).reverse()
+  const now = today()
+  const [next, ...later] = sorted.filter((t) => t.end_date >= now)
+  const past = sorted.filter((t) => t.end_date < now).reverse()
 
   const group = (title: string, list: TripSummary[]) => list.length > 0 && (
-    <>
+    <section>
       <h2>{title}</h2>
-      <div class="card">
-        {list.map((trip) => (
-          <button class="row trip-row" onClick={() => props.onOpen(trip.id)}>
-            <div class="body">
-              <div class="title">{trip.name}</div>
-              <div class="meta">{[trip.destination, `${shortDate(trip.start_date)} bis ${shortDate(trip.end_date)} ${trip.end_date.slice(0, 4)}`].filter(Boolean).join(' · ')}</div>
-            </div>
-            <span class={`badge phase ${trip.phase}`}>{PHASE_LABEL[trip.phase]}</span>
-            <span class="badge">{ROLE_LABEL[trip.role]}</span>
-          </button>
-        ))}
-      </div>
-    </>
+      <div class="covers">{list.map((trip) => <TripCover key={trip.id} trip={trip} now={now} onOpen={() => props.onOpen(trip.id)} />)}</div>
+    </section>
   )
 
   return (
-    <>
-      <header class="header">
-        <h1>Meine Reisen</h1>
-        <div class="actions">
-          <button class="btn" onClick={() => setDialog('new')}>Neue Reise</button>
-          <button class="btn secondary" onClick={() => setDialog('import')}>Aus der App importieren</button>
-        </div>
-      </header>
-      {props.trips.length === 0 && <p class="empty">Noch keine Reise. Lege eine an oder hole eine Reise aus der App mit einer .tripplanner-Datei.</p>}
-      {group('Bevorstehend', upcoming)}
-      {group('Vergangen', past)}
+    <div class="home">
+      <PageHead title="Reisen">
+        <button type="button" class="btn quiet" onClick={() => setDialog('import')}>Importieren</button>
+        <button type="button" class="btn" onClick={() => setDialog('new')}><Icon name="plus" size={18} />Neue Reise</button>
+      </PageHead>
+      <main>
+        {props.trips.length === 0 && (
+          <Empty icon="route" title="Wohin geht es?" text="Leg eine Reise an und sammelt zusammen Ideen, oder hol eine Reise aus der App mit einer .tripplanner-Datei.">
+            <button type="button" class="btn" onClick={() => setDialog('new')}>Neue Reise</button>
+          </Empty>
+        )}
+        {next && <TripCover trip={next} large now={now} onOpen={() => props.onOpen(next.id)} />}
+        {group('Danach', later)}
+        {group('Vergangene Reisen', past)}
+      </main>
+      {props.footer}
       {dialog === 'new' && <TripForm onClose={() => setDialog(null)} onSaved={(id) => { setDialog(null); props.onChanged(id) }} />}
       {dialog === 'import' && <ImportDialog onClose={() => setDialog(null)} onDone={(id) => { setDialog(null); props.onChanged(id) }} />}
-    </>
+    </div>
   )
 }
 
@@ -189,10 +219,9 @@ export function ShareDialog(props: { trip: Trip; members: Member[]; isOwner: boo
               <button class="btn" onClick={() => run(() => api.setMember(props.trip.id, person.sub, role), `${person.name} hinzugefügt`)}>Hinzufügen</button>
             </div>
           ))}
-          {query.trim().length >= 2 && found.length === 0 && <p class="empty">Niemand gefunden.</p>}
+          {query.trim().length >= 2 && found.length === 0 && <p class="note">Niemand gefunden.</p>}
         </>
       ) : <p class="note">Nur Besitzer können die Mitglieder ändern.</p>}
-      <div class="actions"><button class="btn quiet" onClick={props.onClose}>Schliessen</button></div>
     </Modal>
   )
 }
@@ -247,10 +276,10 @@ export function ImportDialog(props: { onClose: () => void; onDone: (openId?: str
               count(trip.stops, 'Stopp', 'Stopps') + (trip.stops > 0 ? ` an ${count(trip.days_with_stops, 'Tag', 'Tagen')}` : ''),
               count(trip.expenses, 'Ausgabe', 'Ausgaben'), count(trip.bookings, 'Buchung', 'Buchungen'),
               count(trip.checklist, 'Packlisten-Eintrag', 'Packlisten-Einträge'), count(trip.places, 'gespeicherter Ort', 'gespeicherte Orte'),
-            ].join(' · ')}</div>
+            ].join(', ')}</div>
             {trip.documents_skipped > 0 && <div class="meta">{count(trip.documents_skipped, 'Dokument wird', 'Dokumente werden')} nicht übernommen.</div>}
             {trip.sample.length > 0 && (
-              <div class="meta">Erste Zeiten: {trip.sample.map((s) => `${shortDate(s.date)} ${s.time} ${s.name}`).join(' · ')}</div>
+              <div class="meta">Erste Zeiten: {trip.sample.map((s) => `${shortDate(s.date)} ${s.time} ${s.name}`).join(', ')}</div>
             )}
           </div></div>
         </div>
@@ -284,7 +313,6 @@ export function ExportDialog(props: { trip: Trip; onClose: () => void }) {
       <h3>Text</h3>
       <p class="note">Der Reiseplan als einfacher Text zum Teilen.</p>
       <div class="actions"><a class="btn secondary" href={api.exportTextUrl(props.trip.id)} download>Text laden</a></div>
-      <div class="actions"><button class="btn quiet" onClick={props.onClose}>Schliessen</button></div>
     </Modal>
   )
 }
@@ -308,8 +336,6 @@ export function DeleteDialog(props: { trip: Trip; onClose: () => void; onDeleted
 }
 
 // MARK: Phases
-
-export const PHASE_LABEL: Record<Phase, string> = { planning: 'Planungsphase', building: 'Aufbauphase' }
 
 export function PhaseDialog(props: { trip: Trip; to: Phase; onClose: () => void; onSaved: () => Promise<void> }) {
   const notify = useNotify()

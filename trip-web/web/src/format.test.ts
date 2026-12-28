@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mapsUrl } from './format'
+import { changeText, mapsUrl } from './format'
 
 describe('mapsUrl', () => {
   it('centres the search on the position when there is one', () => {
@@ -12,5 +12,20 @@ describe('mapsUrl', () => {
     const url = new URL(mapsUrl({ name: 'Hotel Sonne', address: 'Bahnhofstrasse 1, Zürich', latitude: 0, longitude: 0 }))
     expect(url.searchParams.get('query')).toBe('Hotel Sonne Bahnhofstrasse 1, Zürich')
     expect(url.searchParams.get('api')).toBe('1')
+  })
+})
+
+describe('changeText', () => {
+  it('says in words what changed', () => {
+    expect(changeText('Ort geändert: Mazda Museum (latitude, longitude)')).toBe('Ort geändert: Mazda Museum (Position)')
+    expect(changeText('Stopp geändert: Torello (italienisch) (name, planned_time)')).toBe('Stopp geändert: Torello (italienisch) (Name, Uhrzeit)')
+  })
+  it('cuts long lists', () => {
+    expect(changeText('Stopp geändert: MEI (address, duration_minutes, name, notes, phone)')).toBe('Stopp geändert: MEI (Adresse, Dauer und 3 weitere Angaben)')
+  })
+  it('leaves names with a bracket alone', () => {
+    expect(changeText('Ort hinzugefügt: Expo City (Suita)')).toBe('Ort hinzugefügt: Expo City (Suita)')
+    expect(changeText('Ort hinzugefügt: Garten (klein)')).toBe('Ort hinzugefügt: Garten (klein)')
+    expect(changeText('')).toBe('Änderung')
   })
 })

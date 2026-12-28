@@ -22,8 +22,8 @@ function Line({ item, showDay }: { item: CheckItem; showDay?: boolean }) {
     <div class={`check-line ${item.severity}`}>
       <span class="check-icon"><Icon name={item.severity === 'warn' ? 'warn' : 'info'} size={18} /></span>
       <div>
-        <div class="title">{item.title}</div>
-        <div class="meta">{showDay && item.day ? `${dayLabel(item.day)} · ` : ''}{item.text}</div>
+        <b>{item.title}</b>
+        <p>{showDay && item.day ? `${dayLabel(item.day)}: ` : ''}{item.text}</p>
       </div>
     </div>
   )
@@ -43,8 +43,9 @@ export function CheckPanel(props: { tripId: string; result: CheckResult | null; 
   const { result } = props
   if (!result) return null
   const { checks, ignored } = result
-  const warnings = checks.filter((c) => c.severity === 'warn').length
-  const shown = all ? checks : checks.slice(0, 4)
+  const warnings = checks.filter((c) => c.severity === 'warn').length, hints = checks.length - warnings
+  const shown = all ? checks : checks.slice(0, 3)
+  const state = checks.length === 0 ? 'Alles in Ordnung' : [warnings && `${warnings} ${warnings === 1 ? 'Warnung' : 'Warnungen'}`, hints && `${hints} ${hints === 1 ? 'Hinweis' : 'Hinweise'}`].filter(Boolean).join(' und ')
 
   const ignore = async (item: CheckItem, value: boolean) => {
     try { await api.ignoreCheck(props.tripId, item.key, value); await props.reload() } catch (error) { notify(messageOf(error), true) }
@@ -56,31 +57,28 @@ export function CheckPanel(props: { tripId: string; result: CheckResult | null; 
   }
 
   return (
-    <section class="card check-panel" aria-labelledby="check-title">
-      <div class="check-head">
-        <h2 id="check-title">Prüfungen</h2>
-        <span class={`badge ${warnings ? 'warn-badge' : ''}`}>{checks.length === 0 ? 'Alles in Ordnung' : `${warnings} Warnung${warnings === 1 ? '' : 'en'}${checks.length > warnings ? ` · ${checks.length - warnings} Hinweis${checks.length - warnings === 1 ? '' : 'e'}` : ''}`}</span>
-      </div>
+    <details class={`checks${warnings ? ' warn' : ''}`}>
+      <summary><Icon name={warnings ? 'warn' : checks.length ? 'info' : 'check'} /><b>{state}</b><Icon name="down" size={18} /></summary>
       {checks.length === 0 && <p class="note">Keine Auffälligkeiten bei Öffnungszeiten, Wegen, Anschlüssen und Tageslänge.{!result.holidays_checked && ' Für Feiertage fehlt das Land der Reise.'}</p>}
       {shown.map((item) => (
-        <div class="row check-row">
+        <div class="check-row">
           <Line item={item} showDay />
           <div class="check-actions">
             {(item.stop_id || item.day || item.leg_id) && <button type="button" class="btn quiet" onClick={() => jump(item)}>{item.leg_id ? 'Zur Route' : 'Anzeigen'}</button>}
-            {props.canEdit && <button type="button" class="btn quiet" onClick={() => ignore(item, true)} title="Diese Warnung ausblenden">Ignorieren</button>}
+            {props.canEdit && <button type="button" class="btn quiet" onClick={() => ignore(item, true)} title="Diese Warnung für alle ausblenden">Ignorieren</button>}
           </div>
         </div>
       ))}
-      {checks.length > 4 && <button type="button" class="link" onClick={() => setAll(!all)}>{all ? 'Weniger anzeigen' : `Alle ${checks.length} anzeigen`}</button>}
+      {checks.length > 3 && <button type="button" class="link" onClick={() => setAll(!all)}>{all ? 'Weniger zeigen' : `Alle ${checks.length} zeigen`}</button>}
       {ignored.length > 0 && (
         <div class="check-ignored">
-          <button type="button" class="link" aria-expanded={showIgnored} onClick={() => setShowIgnored(!showIgnored)}>Ausgeblendet ({ignored.length})</button>
+          <button type="button" class="link" aria-expanded={showIgnored} onClick={() => setShowIgnored(!showIgnored)}>{ignored.length} ausgeblendet</button>
           {showIgnored && ignored.map((item) => (
-            <div class="row check-row dim"><Line item={item} showDay />{props.canEdit && <button type="button" class="btn quiet" onClick={() => ignore(item, false)}>Wieder zeigen</button>}</div>
+            <div class="check-row dim"><Line item={item} showDay />{props.canEdit && <button type="button" class="btn quiet" onClick={() => ignore(item, false)}>Wieder zeigen</button>}</div>
           ))}
         </div>
       )}
-      <p class="note">Wege sind Schätzungen. Öffnungszeiten prüft die Seite nur, wo sie eingetragen sind. Fahrpläne gibt es hier nicht.</p>
-    </section>
+      <p class="note">Wege sind Schätzungen. Öffnungszeiten werden nur geprüft, wo sie eingetragen sind. Fahrpläne gibt es hier nicht.</p>
+    </details>
   )
 }
