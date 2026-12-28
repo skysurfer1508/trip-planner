@@ -125,6 +125,17 @@ export interface Booking {
   latitude: number
   longitude: number
   has_coordinate: boolean
+  price: number
+  currency_code: string
+  price_per: 'group' | 'person'
+}
+
+export interface BudgetPlan {
+  id: string
+  category_raw: string
+  amount: number
+  currency_code: string
+  notes: string
 }
 
 export interface Expense {
@@ -174,6 +185,7 @@ export interface TripData {
   windows: Record<string, DayWindow>
   legs: Leg[]
   stays: Stay[]
+  budget_plans?: BudgetPlan[]
   votes: Vote[]
   me: string
   revision: number
@@ -219,6 +231,36 @@ export interface BudgetSummary {
   unconverted: { id: string; title: string; currency: string }[]
   rates_known: boolean
   planned_travel?: number
+  plan?: BudgetPlanSummary
+}
+
+export interface Amounts { budget: number; expected: number; spent: number; left: number }
+
+export interface BudgetLine {
+  category: string
+  budget: number
+  expected: number
+  spent: number
+  left: number
+  over: boolean
+  plan_id: string | null
+  notes: string
+  in_other: Amounts | null
+  items: { kind: 'leg' | 'booking' | 'stop'; id: string | null; title: string; amount: number; per_person?: number | null }[]
+}
+
+export interface BudgetPlanSummary {
+  currency: string
+  travelers: number
+  categories: BudgetLine[]
+  totals: Amounts
+  per_person: Amounts
+  totals_in_other: Amounts | null
+  per_person_in_other: Amounts | null
+  other_currency: { code: string; rate: number; as_of: string | null } | null
+  missing: { kind: string; id: string; title: string; currency: string }[]
+  notes: string[]
+  counts: string
 }
 
 export interface Leg {

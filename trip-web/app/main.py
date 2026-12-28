@@ -385,10 +385,21 @@ async def trip_budget(trip_id: str, request: Request, conn=Depends(get_conn)):
         data = service.trip_data(conn, current_sub(request), trip_id)
     except ServiceError as error:
         raise _fail(error, 404) from None
-    table = await rates.rates(data["trip"]["currency_code"])
-    summary = budget.summarize(data["trip"], data["expenses"], data["stops"], table)
-    summary["planned_travel"] = route.summarize(data["trip"], data["legs"], table)["price_for_group"]   # the chosen ways, for everyone
-    return summary
+    return await budget.for_trip(data)
+
+
+@api.put("/api/trips/{trip_id}/budget/{category}", dependencies=[Depends(require_api_login), Depends(require_api_client)])
+async def set_budget(trip_id: str, category: str, request: Request, conn=Depends(get_conn)):
+    """The planned budget of one category (body: amount, optional currency_code and notes); amount 0 removes it."""
+    body = await request.json()
+    amount = body.get("amount")
+    if isinstance(amount, bool) or not isinstance(amount, (int, float)) or amount < 0:
+        raise _fail(ValueError("amount muss eine Zahl ab 0 sein"))
+    try:
+        return service.set_budget(conn, current_sub(request), trip_id, category, float(amount), current_name(request), "web",
+                                  body.get("currency_code"), body.get("notes"))
+    except (ServiceError, ValueError) as error:
+        raise _fail(error) from None
 
 
 @api.post("/api/trips/{trip_id}/packing-template", dependencies=_WRITE)

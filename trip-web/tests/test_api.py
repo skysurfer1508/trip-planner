@@ -636,3 +636,36 @@ def test_smart_checks_list_warnings_and_remember_what_was_ignored(client, trip_i
     assert any(c["key"] == warning["key"] for c in client.get(f"/api/trips/{trip_id}/checks").json()["checks"])
     assert client.put(f"/api/trips/{trip_id}/checks/ignore", json={"key": ""}, headers=H).status_code == 400
     assert client.get("/api/trips/gibtesnicht/checks").status_code == 404
+
+
+# MARK: The budget plan
+
+def test_the_budget_plan_through_the_api_and_the_connector(client, monkeypatch):
+    from app import rates
+    rates._cache.clear()
+
+    async def fake(base):
+        return {"result": "success", "rates": {"CHF": 1.0, "JPY": 170.0}, "time_last_update_unix": 1830211200}
+
+    monkeypatch.setattr(rates, "_fetch", fake)
+    logged_in(client)
+    trip = client.post("/api/trips", json={"name": "Budget", "start_date": "2027-04-22", "end_date": "2027-05-07", "currency_code": "CHF", "travelers": 4}, headers=HEADER).json()["trip_id"]
+    client.post(f"/api/trips/{trip}/items/leg", json={"data": {"from_name": "Tokyo", "to_name": "Kyoto", "mode": "shinkansen", "price": 17000, "currency_code": "JPY"}}, headers=HEADER)
+    assert client.put(f"/api/trips/{trip}/budget/transport", json={"amount": 300}).status_code == 403          # header missing
+    assert client.put(f"/api/trips/{trip}/budget/transport", json={"amount": -1}, headers=HEADER).status_code == 400
+    assert client.put(f"/api/trips/{trip}/budget/transport", json={"amount": 300}, headers=HEADER).status_code == 200
+    plan = client.get(f"/api/trips/{trip}/budget").json()["plan"]
+    transport = plan["categories"][0]
+    assert (transport["category"], transport["budget"], transport["expected"]) == ("transport", 300.0, 400.0)
+    assert plan["other_currency"] == {"code": "JPY", "rate": 170.0, "as_of": "2027-12-31"}
+
+    names = {t["name"] for t in rpc(client, "/mcp-secret/s3cret-value-for-tests", "tools/list").json()["result"]["tools"]}
+    assert {"budget_summary", "set_budget"} <= names
+    set_ = call(client, "set_budget", {"trip_id": trip, "category": "lodging", "amount": 1200, "acting_member": "Dev"})
+    assert not set_.get("isError"), set_
+    hotel = call(client, "create_item", {"trip_id": trip, "entity": "booking", "acting_member": "Dev", "data": {
+        "kind_raw": "hotel", "title": "Hotel", "start_date": "2027-04-23T15:00", "end_date": "2027-04-28T10:00", "price": 136000, "currency_code": "JPY"}})
+    assert not hotel.get("isError"), hotel
+    summary = call(client, "budget_summary", {"trip_id": trip})
+    text = json.dumps(summary)
+    assert '"lodging"' in text and "800.0" in text and "1200.0" in text

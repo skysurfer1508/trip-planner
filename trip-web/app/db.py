@@ -158,6 +158,9 @@ CREATE TABLE IF NOT EXISTS bookings (
   latitude REAL NOT NULL DEFAULT 0,
   longitude REAL NOT NULL DEFAULT 0,
   has_coordinate INTEGER NOT NULL DEFAULT 0,
+  price REAL NOT NULL DEFAULT 0,
+  currency_code TEXT NOT NULL DEFAULT '',
+  price_per TEXT NOT NULL DEFAULT 'group',
   rev INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -185,6 +188,19 @@ CREATE TABLE IF NOT EXISTS checklist_items (
   section TEXT NOT NULL DEFAULT '',
   is_done INTEGER NOT NULL DEFAULT 0,
   sort_order INTEGER NOT NULL DEFAULT 0,
+  rev INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  deleted_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS budget_plans (
+  id TEXT PRIMARY KEY,
+  trip_id TEXT NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+  category_raw TEXT NOT NULL DEFAULT 'other',
+  amount REAL NOT NULL DEFAULT 0,
+  currency_code TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
   rev INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -271,8 +287,8 @@ INSERT OR IGNORE INTO meta (key, value) VALUES ('revision', 0);
 """
 
 
-LATEST_VERSION = 7
-REV_TABLES = ("trips", "places", "decisions", "days", "stops", "bookings", "expenses", "checklist_items", "route_legs", "stays")
+LATEST_VERSION = 8
+REV_TABLES = ("trips", "places", "decisions", "days", "stops", "bookings", "expenses", "checklist_items", "route_legs", "stays", "budget_plans")
 
 
 def connect(path: str | None = None) -> sqlite3.Connection:
@@ -376,6 +392,13 @@ def _migrate_to_7(conn: sqlite3.Connection) -> None:
     conn.execute("DROP TABLE change_log_old")
 
 
+def _migrate_to_8(conn: sqlite3.Connection) -> None:
+    """A price on bookings (hotels, flights) for the budget. The planned budget per category is its own table (budget_plans, in SCHEMA)."""
+    _add_column(conn, "bookings", "price", "REAL NOT NULL DEFAULT 0")
+    _add_column(conn, "bookings", "currency_code", "TEXT NOT NULL DEFAULT ''")
+    _add_column(conn, "bookings", "price_per", "TEXT NOT NULL DEFAULT 'group'")
+
+
 def init_db(conn: sqlite3.Connection | None = None) -> None:
     own = conn is None
     conn = conn or connect()
@@ -400,6 +423,8 @@ def init_db(conn: sqlite3.Connection | None = None) -> None:
         _migrate_to_6(conn)
     if version < 7:
         _migrate_to_7(conn)
+    if version < 8:
+        _migrate_to_8(conn)
     try:
         # One day per date and trip, like in the iOS app (a day is identified by its date).
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS days_trip_date ON days(trip_id, date) WHERE deleted_at IS NULL")

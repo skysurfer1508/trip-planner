@@ -97,6 +97,12 @@ def _one_day_per_date(conn: sqlite3.Connection, trip: str, date: str, except_id:
         raise ServiceError(f"Für den {date} gibt es schon einen Tag.")
 
 
+def _one_plan_per_category(conn: sqlite3.Connection, trip: str, category: str, except_id: str | None = None) -> None:
+    found = conn.execute("SELECT id FROM budget_plans WHERE trip_id = ? AND category_raw = ? AND deleted_at IS NULL", (trip, category)).fetchone()
+    if found and found["id"] != except_id:
+        raise ServiceError(f"Für die Kategorie {category} gibt es schon ein Budget (id {found['id']}). Ändere dieses, oder nimm set_budget.")
+
+
 # MARK: People and members
 
 def touch_person(conn: sqlite3.Connection, sub: str, name: str, email: str = "", username: str = "") -> None:
@@ -373,6 +379,7 @@ def trip_data(conn: sqlite3.Connection, user: User, trip_id: str) -> dict[str, A
         "places": entity_of("place"), "decisions": entity_of("decision"), "days": entity_of("day"),
         "stops": entity_of("stop"), "bookings": entity_of("booking"), "expenses": entity_of("expense"),
         "checklist": entity_of("checklist_item"), "legs": entity_of("leg"), "stays": entity_of("stay"),
+        "budget_plans": entity_of("budget_plan"),
     }.items():
         rows = conn.execute(
             f"SELECT * FROM {entity.table} WHERE trip_id = ? AND deleted_at IS NULL ORDER BY {entity.order_by}, created_at", (trip_id,)
@@ -535,6 +542,8 @@ def create_item(conn: sqlite3.Connection, user: User, entity_name: str, data: di
     _check(conn, trip, row)
     if entity.table == "days":
         _one_day_per_date(conn, trip, row["date"])
+    if entity.table == "budget_plans":
+        _one_plan_per_category(conn, trip, row["category_raw"])
     if entity.table == "route_legs":
         from . import route
         route.defaults_for_new(conn, trip, row)
@@ -577,6 +586,8 @@ def update_item(conn: sqlite3.Connection, user: User, entity_name: str, item_id:
     _check(conn, current["trip_id"], changes)
     if entity.table == "days" and "date" in changes:
         _one_day_per_date(conn, current["trip_id"], changes["date"], except_id=item_id)
+    if entity.table == "budget_plans" and "category_raw" in changes:
+        _one_plan_per_category(conn, current["trip_id"], changes["category_raw"], except_id=item_id)
     if entity.table == "route_legs":
         from . import route
         route.check_leg(conn, current["trip_id"], {**dict(current), **changes}, item_id)
@@ -601,6 +612,28 @@ def remove_item(conn: sqlite3.Connection, user: User, entity_name: str, item_id:
         change_id = _log(conn, current["trip_id"], entity.table, item_id, "delete", actor, via,
                          f"{entity.label} entfernt: {entity.name_of(current)}")
     return {"change_id": change_id}
+
+
+def set_budget(conn: sqlite3.Connection, user: User, trip_id: str | None, category: str, amount: float, actor: str, via: str,
+               currency_code: str | None = None, notes: str | None = None) -> dict[str, Any]:
+    """The planned budget of one category: creates it, changes it, or (amount 0) removes it. One step in the history, undoable."""
+    from .entities import EXPENSE_CATEGORIES
+    if category not in EXPENSE_CATEGORIES:
+        raise ServiceError(f"Unbekannte Kategorie \"{category}\". Erlaubt: {', '.join(EXPENSE_CATEGORIES)}")
+    trip = resolve_trip(conn, user, trip_id, need="editor")
+    data: dict[str, Any] = {"category_raw": category, "amount": amount}
+    if currency_code is not None:
+        data["currency_code"] = currency_code.upper()
+    if notes is not None:
+        data["notes"] = notes
+    found = conn.execute("SELECT id FROM budget_plans WHERE trip_id = ? AND category_raw = ? AND deleted_at IS NULL", (trip, category)).fetchone()
+    if found and amount == 0:
+        return {"removed": found["id"], **remove_item(conn, user, "budget_plan", found["id"], actor, via)}
+    if found:
+        return update_item(conn, user, "budget_plan", found["id"], {k: v for k, v in data.items() if k != "category_raw"}, actor, via)
+    if amount == 0:
+        return {"unchanged": True}
+    return create_item(conn, user, "budget_plan", data, actor, via, trip_id=trip)
 
 
 def undo_change(conn: sqlite3.Connection, user: User, change_id: str, actor: str, via: str) -> dict[str, Any]:

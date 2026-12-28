@@ -23,7 +23,7 @@ const LABEL: Record<Tab, string> = {
 
 /** Planning is for collecting ideas and deciding; the day-by-day tools appear once the trip is being built. */
 const TABS_FOR: Record<Phase, Tab[]> = {
-  planning: ['overview', 'ideas', 'route', 'timeline', 'decisions', 'log'],
+  planning: ['overview', 'ideas', 'route', 'timeline', 'budget', 'decisions', 'log'],
   building: ['overview', 'plan', 'route', 'timeline', 'ideas', 'bookings', 'budget', 'packing', 'decisions', 'log'],
 }
 /** What fits into the bar on a phone; everything else is one tap further, under "Mehr". */

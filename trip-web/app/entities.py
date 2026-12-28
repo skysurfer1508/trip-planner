@@ -123,6 +123,8 @@ from .categories import IDS as _CATEGORY_IDS  # noqa: E402
 STOP_CATEGORIES = ("sight", "food", "cafe", "hotel", "transport", "nightlife", "other")
 
 
+EXPENSE_CATEGORIES = ("food", "transport", "lodging", "activities", "shopping", "other")
+
 LEG_MODES = ("shinkansen", "train", "bus", "flight", "ferry", "car", "taxi", "walk", "other")
 
 ENTITIES: dict[str, Entity] = {
@@ -162,6 +164,7 @@ ENTITIES: dict[str, Entity] = {
             "other_end": text(200), "address": text(300), "reference": text(100), "notes": text(),
             "buffer_minutes": number(0, 1440, integer=True), "remind": boolean(), "phone": text(60), "website": url(),
             "latitude": number(-90, 90), "longitude": number(-180, 180),
+            "price": number(0), "currency_code": text(3), "price_per": choice("group", "person"),
         },
         order_by="start_date",
     ),
@@ -169,10 +172,15 @@ ENTITIES: dict[str, Entity] = {
         "expenses", "Ausgabe", "title", ("title", "amount"),
         {
             "title": text(200), "amount": number(), "currency_code": text(3),
-            "category_raw": choice("food", "transport", "lodging", "activities", "shopping", "other"),
+            "category_raw": choice(*EXPENSE_CATEGORIES),
             "date": local_date(),
         },
         order_by="date",
+    ),
+    "budget_plan": Entity(
+        "budget_plans", "Budget", "category_raw", ("category_raw", "amount"),
+        {"category_raw": choice(*EXPENSE_CATEGORIES), "amount": number(0), "currency_code": text(3), "notes": text()},
+        order_by="category_raw",
     ),
     "leg": Entity(
         "route_legs", "Etappe", "to_name", ("from_name", "to_name", "mode"),

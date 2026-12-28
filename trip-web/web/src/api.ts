@@ -50,6 +50,8 @@ export const api = {
   bookingStops: (tripId: string) => request<Done & { added: number; skipped_without_position: number }>(`/api/trips/${tripId}/booking-stops`, send('POST')),
   placeToDay: (placeId: string, dayId: string) => request<Done>(`/api/places/${placeId}/to-day`, send('POST', { day_id: dayId })),
   budget: (tripId: string) => request<BudgetSummary>(`/api/trips/${tripId}/budget`),
+  setBudget: (tripId: string, category: string, amount: number, extra: { currency_code?: string; notes?: string } = {}) =>
+    request<Done>(`/api/trips/${tripId}/budget/${category}`, send('PUT', { amount, ...extra })),
   packingTemplate: (tripId: string, options: Record<string, unknown>) => request<Done & { added: number }>(`/api/trips/${tripId}/packing-template`, send('POST', options)),
   packingReset: (tripId: string) => request<Done>(`/api/trips/${tripId}/packing/reset`, send('POST')),
   packingClear: (tripId: string) => request<Done>(`/api/trips/${tripId}/packing/clear`, send('POST')),

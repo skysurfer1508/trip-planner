@@ -20,7 +20,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
-from . import dayplan, packing, rates, route, service, timeline
+from . import budget, dayplan, packing, rates, route, service, timeline
 from .config import settings
 from .db import db
 from .entities import ENTITIES, ValidationError
@@ -29,7 +29,7 @@ from .service import ServiceError
 log = logging.getLogger("trip.mcp")
 USER_AGENT = {"User-Agent": "trip-web/1.0 (+family trip planner)"}
 
-EntityName = Literal["place", "decision", "day", "stop", "booking", "expense", "checklist_item", "leg", "stay"]
+EntityName = Literal["place", "decision", "day", "stop", "booking", "expense", "checklist_item", "leg", "stay", "budget_plan"]
 
 ENTITY_HELP = "\n".join(f"- {name} ({e.label}): {e.describe()}" for name, e in ENTITIES.items())
 
@@ -49,7 +49,13 @@ nahe an der Strecke liegen (route_summary, Feld nearby); schlage der Familie sol
 Zeitplan: Aufenthalte (Entität "stay": name, nights, notes) in Reihenfolge ergeben die Tage pro Stadt; schreibe in notes eine kurze Beschreibung, was die Familie dort macht (Tagesausflüge, Highlights); timeline_summary zeigt Daten und Warnungen, die Nächte
 sollen zur Reisedauer passen. Die Familie stimmt auf der Website über Ideen ab (votes_summary); frage nach ihren Stimmen, bevor du Orte einplanst.
 Eine Reise hat eine Phase: "planning" (Ideen sammeln und entscheiden; places, decisions) oder "building" (Tag für Tag aufbauen: days, stops,
-bookings, expenses, checklist_item). Ändere die Phase mit update_trip nur auf ausdrücklichen Wunsch der Familie."""
+bookings, expenses, checklist_item). Ändere die Phase mit update_trip nur auf ausdrücklichen Wunsch der Familie.
+Budget (in beiden Phasen): budget_summary zeigt pro Kategorie (food, transport, lodging, activities, shopping, other) das Budget, das
+Erwartete und das Ausgegebene, total und pro Person, in der Reisewährung und mit Kurs samt Datum in der zweiten Währung (z. B. JPY).
+Erwartet zählt die gewählten Etappen (price pro Person mal travelers; Optionen nicht), Buchungen mit price und die estimated_cost der Stopps.
+Das Budget einer Kategorie setzt du mit set_budget (amount 0 entfernt es). Bei Buchungen gibst du price und currency_code an, dazu
+price_per "group" (Preis für alle, Standard, z. B. ein Hotelzimmer) oder "person". Ein Pass, der mehrere Etappen deckt, steht mit seinem
+Preis bei der ersten Etappe und mit price 0 bei den weiteren, sonst zählt er doppelt."""
 
 
 # MARK: Sign-in with Authentik
@@ -219,6 +225,30 @@ def build_mcp(secured: bool) -> FastMCP:
             user = current_user()
             data = service.trip_data(conn, user, service.resolve_trip(conn, user, trip_id))
             return route.full_summary(conn, data, await rates.rates(data["trip"]["currency_code"]), with_paths=False)
+
+    @mcp.tool(title="Budget der Reise", annotations=READ)
+    @guarded
+    async def budget_summary(trip_id: str | None = None) -> dict[str, Any]:
+        """Das Budget: unter plan pro Kategorie budget (gewünscht), expected (was der Plan kostet: gewählte Etappen für alle Reisenden,
+        Buchungen mit Preis, geschätzte Kosten der Stopps; Optionen nicht), spent (Ausgaben) und left, dazu totals, per_person,
+        other_currency (z. B. JPY mit rate und as_of) und notes (was fehlt). Alles in der Reisewährung (currency)."""
+        with db() as conn:
+            user = current_user()
+            data = service.trip_data(conn, user, service.resolve_trip(conn, user, trip_id))
+            summary = await budget.for_trip(data)
+            summary.pop("converted", None)
+            return summary
+
+    @mcp.tool(title="Budget festlegen", annotations=WRITE)
+    @guarded
+    def set_budget(category: Literal["food", "transport", "lodging", "activities", "shopping", "other"], amount: float, acting_member: str,
+                   currency_code: str | None = None, notes: str | None = None, trip_id: str | None = None) -> dict[str, Any]:
+        """Setzt das geplante Budget einer Kategorie für die ganze Reisegruppe (nicht pro Person). currency_code leer = Reisewährung.
+        amount 0 entfernt das Budget der Kategorie. Ein Schritt im Verlauf, mit undo_change zurücknehmbar."""
+        with db() as conn:
+            user = current_user()
+            return service.set_budget(conn, user, trip_id, category, amount, service.resolve_actor(conn, user, acting_member), "claude",
+                                      currency_code, notes)
 
     @mcp.tool(title="Zeitplan der Reise", annotations=READ)
     @guarded
