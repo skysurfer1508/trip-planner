@@ -116,3 +116,11 @@ def test_the_migration_adds_booking_prices_to_an_old_database(tmp_path):
     assert c.execute("SELECT name FROM sqlite_master WHERE name = 'budget_plans'").fetchone()
     assert c.execute("PRAGMA user_version").fetchone()[0] == 8
     c.close()
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan"), 10 ** 400, 1e13])
+def test_numbers_must_be_finite_everywhere(conn, trip, bad):
+    with pytest.raises(ServiceError, match="Ungültige Werte"):
+        service.create_item(conn, U, "expense", {"title": "x", "amount": bad, "date": "2027-04-24"}, "Dev", "web", trip)
+    with pytest.raises(ServiceError):
+        service.set_budget(conn, U, trip, "food", bad, "Dev", "web")

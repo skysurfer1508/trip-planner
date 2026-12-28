@@ -1,3 +1,4 @@
+import math
 import hmac
 import re
 import unicodedata
@@ -393,7 +394,11 @@ async def set_budget(trip_id: str, category: str, request: Request, conn=Depends
     """The planned budget of one category (body: amount, optional currency_code and notes); amount 0 removes it."""
     body = await request.json()
     amount = body.get("amount")
-    if isinstance(amount, bool) or not isinstance(amount, (int, float)) or amount < 0:
+    try:
+        finite = isinstance(amount, (int, float)) and not isinstance(amount, bool) and math.isfinite(amount)
+    except OverflowError:
+        finite = False
+    if not finite or amount < 0 or amount > 1e12:
         raise _fail(ValueError("amount muss eine Zahl ab 0 sein"))
     try:
         return service.set_budget(conn, current_sub(request), trip_id, category, float(amount), current_name(request), "web",

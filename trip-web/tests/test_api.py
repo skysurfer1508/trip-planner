@@ -653,6 +653,9 @@ def test_the_budget_plan_through_the_api_and_the_connector(client, monkeypatch):
     client.post(f"/api/trips/{trip}/items/leg", json={"data": {"from_name": "Tokyo", "to_name": "Kyoto", "mode": "shinkansen", "price": 17000, "currency_code": "JPY"}}, headers=HEADER)
     assert client.put(f"/api/trips/{trip}/budget/transport", json={"amount": 300}).status_code == 403          # header missing
     assert client.put(f"/api/trips/{trip}/budget/transport", json={"amount": -1}, headers=HEADER).status_code == 400
+    for bad in ('Infinity', 'NaN', '1e400'):
+        reply = client.put(f"/api/trips/{trip}/budget/transport", content='{"amount": %s}' % bad, headers={**HEADER, "Content-Type": "application/json"})
+        assert reply.status_code == 400, bad
     assert client.put(f"/api/trips/{trip}/budget/transport", json={"amount": 300}, headers=HEADER).status_code == 200
     plan = client.get(f"/api/trips/{trip}/budget").json()["plan"]
     transport = plan["categories"][0]

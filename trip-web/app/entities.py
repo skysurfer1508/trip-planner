@@ -1,4 +1,5 @@
 """What can be edited, and how a value is checked. The website and Claude's connector both go through this."""
+import math
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -51,6 +52,12 @@ def number(low: float | None = None, high: float | None = None, integer: bool = 
     def check(value: Any) -> float | int:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValidationError("muss eine Zahl sein")
+        try:
+            finite = math.isfinite(value)
+        except OverflowError:       # an integer too large for a float
+            finite = False
+        if not finite or abs(value) > 1e12:
+            raise ValidationError("muss eine endliche Zahl sein (höchstens 10^12)")
         if integer and int(value) != value:
             raise ValidationError("muss eine ganze Zahl sein")
         if (low is not None and value < low) or (high is not None and value > high):
