@@ -18,6 +18,7 @@ from .config import settings
 API = "https://en.wikipedia.org/w/api.php"
 USER_AGENT = f"trip-web/1.0 ({settings.public_base_url}; family trip planner)"
 THUMB_WIDTH = 640
+LARGE_WIDTH = 1280  # for the cover and the detail view; fetched only when somebody looks at one
 RETRY_AFTER = 7 * 24 * 3600  # a place without a picture is looked up again after a week
 GEO_RADIUS = 2000  # metres around the place
 MAX_DISTANCE_KM = 150  # a name search result must be somewhere near the place, if both have a position
@@ -104,7 +105,7 @@ def kilometres(a: tuple[float, float], b: tuple[float, float]) -> float:
 async def _query(client: httpx.AsyncClient, **params: Any) -> list[dict[str, Any]]:
     base = {"action": "query", "format": "json", "formatversion": 2, "prop": "pageimages|coordinates", "piprop": "thumbnail",
             "pithumbsize": THUMB_WIDTH, "pilimit": 20, "coprimary": "primary"}
-    reply = await _get(client, API, **base, **params)
+    reply = await _get(client, API, **{**base, **params})
     return reply.json().get("query", {}).get("pages", [])
 
 
@@ -170,3 +171,29 @@ async def photo(name: str, region: str, latitude: float | None, longitude: float
             return image, source
     none.write_text("")
     return None
+
+
+async def large_photo(name: str, region: str, latitude: float | None, longitude: float | None) -> tuple[Path, dict[str, str]] | None:
+    """The same picture in a larger size. When Wikipedia is busy or has no larger one, the normal size is good enough."""
+    normal = await photo(name, region, latitude, longitude)
+    if not normal:
+        return None
+    _, source = normal
+    folder = cache_dir()
+    # Not with_suffix: the file name must not collide with the normal one.
+    large = folder / f"{key(name, region, latitude, longitude)}-large.jpg"
+    if large.exists():
+        return large, source
+    try:
+        async with httpx.AsyncClient(timeout=20, headers={"User-Agent": USER_AGENT}) as client:
+            pages = await _query(client, titles=source["title"], redirects=1, pithumbsize=LARGE_WIDTH)
+            url = next((u for page in pages if (u := _thumb(page))), None)
+            if not url:
+                return normal
+            reply = await _get(client, url)
+    except PhotoBusy:
+        return normal
+    if not reply.headers.get("content-type", "").startswith("image/") or len(reply.content) >= 6_000_000:
+        return normal
+    large.write_bytes(reply.content)
+    return large, {**source, "type": reply.headers["content-type"].split(";")[0]}

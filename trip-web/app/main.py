@@ -114,7 +114,7 @@ def me(request: Request, conn=Depends(get_conn)):
 
 @api.get("/api/trips", dependencies=[Depends(require_api_login)])
 def trips(request: Request, conn=Depends(get_conn)):
-    return service.list_trips(conn, current_sub(request))
+    return service.trip_cards(conn, current_sub(request))
 
 
 @api.get("/api/trips/{trip_id}/data", dependencies=[Depends(require_api_login)])
@@ -267,13 +267,13 @@ async def search_places(q: str = "", near: str = "", lang: str = "de"):
         raise HTTPException(status_code=502, detail="Die Ortssuche ist gerade nicht erreichbar. Bitte später noch einmal.") from None
 
 
-async def _photo_of(place_id: str, request: Request, conn):
+async def _photo_of(place_id: str, request: Request, conn, large: bool = False):
     try:
         target = service.photo_target(conn, current_sub(request), place_id)
     except ServiceError as error:
         raise HTTPException(status_code=404, detail=str(error)) from None
     try:
-        found = await photos.photo(**target)
+        found = await (photos.large_photo if large else photos.photo)(**target)
     except photos.PhotoBusy as busy:
         raise HTTPException(status_code=503, detail="Bilder werden gerade gesucht.", headers={"Retry-After": str(busy.retry_after)}) from None
     if not found:
@@ -282,9 +282,9 @@ async def _photo_of(place_id: str, request: Request, conn):
 
 
 @api.get("/api/places/{place_id}/photo", dependencies=[Depends(require_api_login)])
-async def place_photo(place_id: str, request: Request, conn=Depends(get_conn)):
-    """The picture for an idea (Wikipedia, cached on this server). 404 when there is none."""
-    image, source = await _photo_of(place_id, request, conn)
+async def place_photo(place_id: str, request: Request, size: str = "", conn=Depends(get_conn)):
+    """The picture for an idea (Wikipedia, cached on this server), `size=large` for the cover and the detail view. 404 when there is none."""
+    image, source = await _photo_of(place_id, request, conn, size == "large")
     return FileResponse(image, media_type=source.get("type", "image/jpeg"), headers={"Cache-Control": "private, max-age=604800"})
 
 

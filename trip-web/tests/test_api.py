@@ -535,6 +535,69 @@ def test_idea_pictures_need_login_and_trip_membership(client, trip_id, monkeypat
     assert client.get("/api/places/gibtesnicht/photo").status_code == 404
 
 
+def test_large_picture_is_fetched_once_and_falls_back_to_the_normal_size(tmp_path, monkeypatch):
+    import asyncio
+    from app import photos
+    normal = tmp_path / "n.jpg"
+    normal.write_bytes(b"small")
+    asked = []
+
+    async def fake_photo(name, region, latitude, longitude):
+        return (normal, {"title": "Himeji Castle", "page": "p", "type": "image/jpeg"}) if name != "Nichts" else None
+
+    class Reply:
+        headers = {"content-type": "image/png"}
+        content = b"large"
+
+    async def fake_query(client, **params):
+        asked.append(params)
+        return [{"title": "Himeji Castle", "thumbnail": {"source": "https://example.org/l.png"}}]
+
+    async def fake_get(client, url, **params):
+        return Reply()
+
+    monkeypatch.setattr(photos, "cache_dir", lambda: tmp_path)
+    monkeypatch.setattr(photos, "photo", fake_photo)
+    monkeypatch.setattr(photos, "_query", fake_query)
+    monkeypatch.setattr(photos, "_get", fake_get)
+    run = lambda name: asyncio.run(photos.large_photo(name, "", None, None))
+    image, source = run("Himeji")
+    assert image.read_bytes() == b"large" and source["type"] == "image/png" and asked[0]["pithumbsize"] == photos.LARGE_WIDTH
+    assert run("Himeji")[0] == image and len(asked) == 1          # the second time it comes from the disk
+    assert run("Nichts") is None
+
+    async def busy(client, **params):
+        raise photos.PhotoBusy(5)
+
+    monkeypatch.setattr(photos, "_query", busy)
+    assert run("Kobe")[0] == normal                                # Wikipedia is busy: better the small one than none
+
+
+def test_trip_list_carries_what_the_cover_shows(client, trip_id):
+    logged_in(client)
+    with db() as conn:
+        service.create_item(conn, "dev", "stay", {"name": "Kyoto", "nights": 5}, "Dev", "web", trip_id)
+        must = service.create_item(conn, "dev", "place", {"name": "Fushimi Inari", "prio": "Muss"}, "Dev", "web", trip_id)["id"]
+        no = service.create_item(conn, "dev", "place", {"name": "Abgelehnt", "prio": "Muss", "decision": "Nein"}, "Dev", "web", trip_id)["id"]
+        airport = service.create_item(conn, "dev", "place", {"name": "Narita", "prio": "Flughafen"}, "Dev", "web", trip_id)["id"]
+    card = next(t for t in client.get("/api/trips").json() if t["id"] == trip_id)
+    assert [(s["name"], s["nights"]) for s in card["stays"]][-1] == ("Kyoto", 5)
+    assert must in card["cover"] and no not in card["cover"] and airport not in card["cover"] and len(card["cover"]) <= 8
+    assert card["undecided"] <= card["ideas"] and card["stops"] == 0
+
+
+def test_cover_takes_the_best_of_every_region_first(client, trip_id):
+    logged_in(client)
+    with db() as conn:
+        for name in ("Friedenspark", "Atombombenkuppel", "Schloss"):
+            service.create_item(conn, "dev", "place", {"name": name, "region": "Hiroshima", "prio": "Muss"}, "Dev", "web", trip_id)
+    cover = next(t for t in client.get("/api/trips").json() if t["id"] == trip_id)["cover"]
+    places = {p["id"]: p for p in client.get(f"/api/trips/{trip_id}/data").json()["places"]}
+    regions = {p["region"] for p in places.values() if p["decision"] != "Nein" and p["prio"] != "Flughafen"}
+    # No region comes a second time before every other one had its turn.
+    assert len({places[i]["region"] for i in cover}) == min(8, len(regions)) and len(regions) > 1
+
+
 def test_picture_matching_prefers_the_article_that_fits_the_name():
     from app import photos
     assert photos.score("Asakusa mit Senso-ji", "Sensō-ji") >= 0.5

@@ -205,6 +205,26 @@ def list_trips(conn: sqlite3.Connection, user: User) -> list[dict[str, Any]]:
     return [{k: v for k, v in dict(r).items() if k not in HIDDEN and v not in (None, "")} for r in rows]
 
 
+def trip_cards(conn: sqlite3.Connection, user: User) -> list[dict[str, Any]]:
+    """The trips with what their cover on the website shows: the stays, a few places worth a picture, and how far the planning is."""
+    cards = list_trips(conn, user)
+    for card in cards:
+        trip_id = card["id"]
+        card["stays"] = [dict(r) for r in conn.execute(
+            "SELECT id, name, nights, sort_order FROM stays WHERE trip_id = ? AND deleted_at IS NULL ORDER BY sort_order, created_at", (trip_id,))]
+        # The best place of every region first, so that the cover does not show the same corner twice.
+        card["cover"] = [r["id"] for r in conn.execute(
+            "SELECT id FROM (SELECT id, prio = 'Muss' AS must, decision = 'Ja' AS yes, sort_order, name, ROW_NUMBER() OVER "
+            "(PARTITION BY region ORDER BY prio = 'Muss' DESC, decision = 'Ja' DESC, sort_order, name) AS turn "
+            "FROM places WHERE trip_id = ? AND deleted_at IS NULL AND decision != 'Nein' AND prio != 'Flughafen') "
+            "ORDER BY turn, must DESC, yes DESC, sort_order, name LIMIT 8", (trip_id,))]
+        count = conn.execute(
+            "SELECT COUNT(*) AS ideas, COALESCE(SUM(decision = 'Offen'), 0) AS undecided FROM places WHERE trip_id = ? AND deleted_at IS NULL AND prio != 'Flughafen'", (trip_id,)).fetchone()
+        card["ideas"], card["undecided"] = count["ideas"], count["undecided"]
+        card["stops"] = conn.execute("SELECT COUNT(*) FROM stops WHERE trip_id = ? AND deleted_at IS NULL", (trip_id,)).fetchone()[0]
+    return cards
+
+
 def resolve_trip(conn: sqlite3.Connection, user: User, trip_id: str | None = None, need: str = "viewer") -> str:
     if trip_id:
         _need(conn, user, trip_id, need)
